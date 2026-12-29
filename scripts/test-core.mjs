@@ -62,7 +62,7 @@ import {
   verifyResourceComputeFinished,
   verifyValidatorSetProof
 } from '../lib/compute.mjs';
-import { buildCloudBriefing, inspectAllAgents, resolveAgentId } from '../lib/agents.mjs';
+import { buildCloudBriefing, buildTurnPrompt, inspectAllAgents, resolveAgentId } from '../lib/agents.mjs';
 import * as sdk from '../index.mjs';
 import { parseIntent, tryParseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
@@ -436,6 +436,14 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   });
   assert.match(bWithPb, /CUSTOM PLAYBOOK/);
   assert.doesNotMatch(bWithPb, /## 1\. Workspace & Network/);
+
+  const longReply = 'START ' + 'x'.repeat(3500) + ' Want me to pull it up here?';
+  const tp = buildTurnPrompt('yes', [
+    { kind: 'you / claude code', text: 'find my first response' },
+    { kind: 'claude code', text: longReply }
+  ]);
+  assert.match(tp, /Want me to pull it up here\?/);
+  assert.match(tp, /Latest user message:\nyes$/);
 
   const depScoped = JSON.parse(deployPayloadJson('AAAA'));
   assert.equal(depScoped.privacy_class, 'scoped');

@@ -480,3 +480,145 @@ test('interrupted starter setup completes missing starter slot on ordinary CLI r
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });
+
+test('rollover refuses source without write_seq and recovers from missed receipts or failed read-only transitions', async (t) => {
+  const wasmPath = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+  const rpcUrl = 'https://offline.invalid';
+
+  async function setupPair(stripWriteSeq = false) {
+    const parentId = mkAddr(980);
+    const childId = mkAddr(981);
+    const parent = new MockHost();
+    const child = new MockHost();
+    parent.spawnReturn = childId;
+    const hosts = new Map([[parentId, parent], [childId, child]]);
+    const hook = {};
+
+    t.mock.method(Rpc.prototype, 'call', async () => { throw new Error('unexpected external call'); });
+    t.mock.method(Rpc.prototype, 'viewJson', async (id, method, args) => {
+      if (id === parentId && hook.beforeRead) hook.beforeRead(method);
+      const out = hosts.get(id).viewJson(method, args);
+      if (stripWriteSeq && id === parentId && method === 'get_meta') {
+        const copy = { ...out };
+        delete copy.write_seq;
+        return copy;
+      }
+      return out;
+    });
+    t.mock.method(Signer.prototype, 'deployWasmCircle', async () => ({ ok: true, circle_id: parentId }));
+    t.mock.method(Signer.prototype, 'circleCall', async function (id, method, args) {
+      if (hook.rejectOnce?.(id, method, args)) {
+        delete hook.rejectOnce;
+        return { ok: false, state: 'failed', receipt_error: 'transient write error' };
+      }
+      const r = hosts.get(id).update(this.address, method, args);
+      if (r.code === 0 && hook.missReceipt?.(id, method, args)) {
+        delete hook.missReceipt;
+        return { ok: false, state: 'unknown', receipt_error: 'receipt unavailable' };
+      }
+      return { ok: r.code === 0, receipt_return: r.value, receipt_error: `${method} WASM ${r.code}` };
+    });
+
+    const password = generatePassphrase();
+    const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath });
+    await client.putContext({ slot: 'docs/state', body: 'kept' });
+    const reopen = () => AgentCloudClient.unlock({ rpcUrl, circleId: parentId, password, handle: 'owner' });
+    return { client, parentId, childId, parent, child, hook, reopen };
+  }
+
+  {
+    const { client, parent } = await setupPair(true);
+    await assert.rejects(() => client.rollover(wasmPath), /write_seq|upgrade|unsupported/i);
+    assert.equal(parent.viewJson('get_meta').archived, false);
+    assert.equal(parent.viewJson('get_meta').read_only, false);
+  }
+
+  for (const phase of ['already-ro', 'lock-missed', 'cleanup-failed', 'seal-missed', 'activation-failed']) {
+    const { client, parentId, childId, parent, child, hook, reopen } = await setupPair(false);
+    if (phase === 'already-ro') {
+      assert.equal((await client.setReadOnly(true)).read_only, true);
+      hook.beforeRead = (m) => { if (m === 'get_contexts') throw new Error('copy interrupted'); };
+      await assert.rejects(() => client.rollover(wasmPath), /copy interrupted/);
+      assert.equal(parent.viewJson('get_meta').archived, false);
+      assert.equal(parent.viewJson('get_meta').read_only, true);
+    } else if (phase === 'cleanup-failed') {
+      hook.beforeRead = (m) => { if (m === 'get_contexts') throw new Error('copy interrupted'); };
+      hook.rejectOnce = (id, m, args) => id === parentId && m === 'set_read_only' && args[0] === 0;
+      await assert.rejects(() => client.rollover(wasmPath), /copy interrupted/);
+      assert.equal(parent.viewJson('get_meta').archived, false);
+      assert.equal(parent.viewJson('get_meta').read_only, false);
+    } else {
+      if (phase === 'lock-missed') hook.missReceipt = (id, m) => id === parentId && m === 'set_read_only';
+      if (phase === 'seal-missed') hook.missReceipt = (id, m) => id === parentId && m === 'seal_next';
+      if (phase === 'activation-failed') hook.rejectOnce = (id, m, args) => id === childId && m === 'set_read_only' && args[0] === 0;
+      const res = await client.rollover(wasmPath);
+      assert.equal(res.next_circle, childId);
+      assert.equal(parent.viewJson('get_meta').archived, true);
+      assert.equal(child.viewJson('get_meta').read_only, false);
+      const live = await reopen();
+      assert.equal(live.circleId, childId);
+      assert.equal((await live.getContext('docs/state')).body, 'kept');
+    }
+  }
+});
+
+test('pending starter setup stays bound to its Circle and direct join validates custom RPC chain ID', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-scope-'));
+  try {
+    const circleA = mkAddr(950);
+    const circleB = mkAddr(951);
+    const cfgFile = path.join(tmpHome, 'config.json');
+    fs.writeFileSync(cfgFile, JSON.stringify({
+      network: 'devnet',
+      rpc_url: 'https://offline.invalid',
+      circle_id: circleA,
+      cloud_name: 'Workspace A',
+      handle: 'owner',
+      owner: OWNER,
+      setup_complete: false
+    }, null, 2));
+
+    const runShell = (target) => spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import path from 'node:path';
+      import { AgentCloudClient } from './lib/client.mjs';
+      globalThis.fetch = async () => { throw new Error('offline'); };
+      AgentCloudClient.unlock = async ({ circleId }) => ({
+        circleId, handle: 'owner', signer: { address: '${OWNER}' },
+        async getContext(slot) { return slot === 'memory/charter' ? { slot } : null; },
+        async putContext({ slot }) { console.log('SEEDED:' + slot); },
+        getStatus() { throw new Error('OPENED_DASHBOARD'); }
+      });
+      process.argv = [process.execPath, path.resolve('cli/cloud.mjs'), 'shell', '--circle', '${target}'];
+      await import('./cli/cloud.mjs');
+    `], { cwd: ROOT, encoding: 'utf8', timeout: 6000, env: { HOME: tmpHome, OCTRA_CLOUD_HOME: tmpHome, PATH: process.env.PATH } });
+
+    const resB = runShell(circleB);
+    assert.match(resB.stderr, /OPENED_DASHBOARD/);
+    assert.ok(!resB.stdout.includes('SEEDED:'));
+    const cfgAfterB = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+    assert.equal(cfgAfterB.circle_id, circleA);
+    assert.equal(cfgAfterB.setup_complete, false);
+
+    const resA = runShell(circleA);
+    assert.match(resA.stderr, /OPENED_DASHBOARD/);
+    assert.ok(resA.stdout.includes('SEEDED:memory/decisions'));
+    assert.equal(JSON.parse(fs.readFileSync(cfgFile, 'utf8')).setup_complete, true);
+
+    for (const [chain, expectMeta] of [['octra-mainnet', true], ['octra-devnet-9871-cluster', false]]) {
+      const resJoin = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import path from 'node:path';
+        import { Rpc } from './lib/rpc.mjs';
+        globalThis.fetch = async () => { throw new Error('offline'); };
+        Rpc.prototype.runtimeVersion = async () => { console.log('CHECKED_CHAIN'); return { chain_id: '${chain}' }; };
+        Rpc.prototype.viewJson = async (_id, method) => { throw new Error('VIEW_' + method); };
+        process.argv = [process.execPath, path.resolve('cli/cloud.mjs'), 'join', '--mainnet', '--rpc', 'https://offline.invalid', '--circle', '${CHILD}'];
+        await import('./cli/cloud.mjs');
+      `], { cwd: ROOT, input: '\n', encoding: 'utf8', timeout: 6000, env: { HOME: tmpHome, OCTRA_CLOUD_HOME: tmpHome, PATH: process.env.PATH } });
+      assert.ok(resJoin.stdout.includes('CHECKED_CHAIN'));
+      assert.equal(resJoin.stderr.includes('VIEW_get_meta'), expectMeta);
+      if (!expectMeta) assert.match(resJoin.stderr, /expected "octra-mainnet"/);
+    }
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

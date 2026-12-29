@@ -8,6 +8,7 @@ import { AgentCloudClient } from '../lib/client.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
+import { Rpc } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
   DEFAULT_SOCK,
@@ -19,7 +20,7 @@ import {
 } from '../lib/session.mjs';
 import { promptPassword, startInteractiveShell } from '../lib/tui.mjs';
 import { generateExternalWallet, normalizeChain } from '../lib/wallets.mjs';
-import { printPrivacyBriefing, runSetupWizard, seedStarterContexts } from '../lib/wizard.mjs';
+import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__file), '..');
@@ -81,9 +82,10 @@ function resolveTarget(opts) {
   if (!netName) {
     netName = cfg.network || (rpcUrl.includes('octra.network') ? 'mainnet' : 'devnet');
   }
+  const net = resolveNetwork({ network: netName, rpcUrl });
   const circleId = opts.circle || process.env.OCTRA_CLOUD_CIRCLE || cfg.circle_id || '';
   const handle = opts.handle || cfg.handle || '';
-  return { cfg, network: netName, rpcUrl, circleId, handle };
+  return { cfg, network: netName, rpcUrl, net, circleId, handle };
 }
 
 async function getUnlockedClient(opts) {
@@ -173,7 +175,7 @@ agent launcher (injects decrypted cloud context + live MCP/CLI access):
 security & admin:
   octracloud wallet-new [--out <path>]                Generate a new Ed25519 Octra wallet
   octracloud members | member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]
-  octracloud passwd | rotate-key [--revoke <oct...>] | upgrade [--wasm <path>] | rollover [--wasm <path>]
+  octracloud passwd | rotate-key [--revoke <oct...>] | upgrade [--wasm <path>] | rollover [--wasm <path>] | set-read-only on|off
   octracloud mcp-server                               Run zero-dependency MCP stdio server
 
 networks: --devnet (https://devnet.octrascan.io/rpc) | --mainnet (https://octra.network/rpc) | --rpc <url>`);
@@ -274,7 +276,8 @@ async function main() {
   if (cmd === 'deploy') {
     const wallet = loadWalletOpt(opts);
     if (!wallet) throw new Error('--wallet <file.json> required to deploy (or run "octracloud init" for guided setup)');
-    const { network, rpcUrl } = resolveTarget(opts);
+    const { network, rpcUrl, net } = resolveTarget(opts);
+    await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
     const password = await resolvePassword(opts, 'Set new cloud password (12+ chars): ');
     if (!opts.password && !process.env.OCTRA_CLOUD_PASSWORD && process.stdin.isTTY) {
@@ -292,15 +295,19 @@ async function main() {
       ownerLabel: opts.label || 'owner'
     });
     const cfg = loadLocalConfig();
-    saveLocalConfig({
+    const nextCfg = {
       ...cfg,
       network,
       rpc_url: rpcUrl,
       circle_id: deployed.circle_id,
       handle: deployed.handle,
       owner: deployed.owner,
-      deployed_at: new Date().toISOString()
-    });
+      deployed_at: new Date().toISOString(),
+      setup_complete: true
+    };
+    delete nextCfg.pending_setup_circle;
+    delete nextCfg.pending_setup_network;
+    saveLocalConfig(nextCfg);
     if (opts.unlock) {
       await spawnUnlockDaemon(deployed.client, Number(opts.ttl || 1800));
     }
@@ -319,22 +326,27 @@ async function main() {
   if (cmd === 'join') {
     const circleId = opts.circle || pos[1];
     if (!CIRCLE_RE.test(circleId || '')) throw new Error('valid --circle <oct...> required');
-    const { network, rpcUrl } = resolveTarget(opts);
+    const { network, rpcUrl, net } = resolveTarget(opts);
+    await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const handle = opts.handle || '';
     const wallet = loadWalletOpt(opts);
     const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Cloud password: ');
     const client = await AgentCloudClient.unlock({ rpcUrl, circleId, password, wallet, handle });
     const st = await client.getStatus();
     const cfg = loadLocalConfig();
-    saveLocalConfig({
+    const nextCfg = {
       ...cfg,
       network,
       rpc_url: rpcUrl,
       circle_id: client.circleId,
       handle: client.handle || handle,
       owner: st.meta.owner,
-      joined_at: new Date().toISOString()
-    });
+      joined_at: new Date().toISOString(),
+      setup_complete: true
+    };
+    delete nextCfg.pending_setup_circle;
+    delete nextCfg.pending_setup_network;
+    saveLocalConfig(nextCfg);
     if (opts.unlock !== false) {
       await spawnUnlockDaemon(client, Number(opts.ttl || 1800));
     }
@@ -373,11 +385,17 @@ async function main() {
       return;
     }
     const client = await getUnlockedClient(opts);
-    if (cfg.setup_complete === false) {
+    const pendingCircle = cfg.pending_setup_circle || cfg.circle_id || '';
+    const pendingNet = cfg.pending_setup_network || cfg.network || '';
+    const matchesPending = cfg.setup_complete === false
+      && pendingCircle === circleId
+      && pendingCircle === client.circleId
+      && (!pendingNet || pendingNet === network);
+    if (matchesPending) {
       await seedStarterContexts(client, {
         cloudName: cfg.cloud_name || 'My Private Agent Cloud',
         handle: cfg.handle || client.handle || 'owner',
-        networkId: cfg.network || network,
+        networkId: network,
         circleId: client.circleId
       });
     }
@@ -760,11 +778,25 @@ async function main() {
     return;
   }
 
+  if (cmd === 'set-read-only') {
+    const mode = String(pos[1] || '').toLowerCase();
+    if (!['on', 'off', 'true', 'false', '1', '0'].includes(mode)) {
+      throw new Error('usage: octracloud set-read-only on|off [--circle <oct...>]');
+    }
+    const flag = mode === 'on' || mode === 'true' || mode === '1';
+    const client = await getUnlockedClient(opts);
+    const res = await client.setReadOnly(flag);
+    printOut(res, true);
+    return;
+  }
+
   if (cmd === 'rollover') {
     const client = await getUnlockedClient(opts);
     const res = await client.rollover(opts.wasm || DEFAULT_WASM);
     const cfg = loadLocalConfig();
-    saveLocalConfig({ ...cfg, circle_id: res.next_circle });
+    if (!cfg.circle_id || cfg.circle_id === res.prev_circle) {
+      saveLocalConfig({ ...cfg, circle_id: res.next_circle });
+    }
     printOut(res, true);
     return;
   }

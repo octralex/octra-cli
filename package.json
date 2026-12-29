@@ -1,5 +1,5 @@
 {
-  "name": "octra",
+  "name": "octra-cli",
   "version": "0.3.3",
   "description": "Zero-dependency Octra CLI, JS SDK, and encrypted onchain agent workspace (Circles, shared memory, handoffs, Secrets Vault, and ETH/Solana wallets across claude, codex, kimi, and agy).",
   "type": "module",
@@ -16,15 +16,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/octralex/octra-cloud.git"
+    "url": "git+https://github.com/octralex/octra-cloud.git"
   },
   "engines": {
     "node": ">=20.0.0"
   },
   "bin": {
-    "octra": "./cli/cloud.mjs",
-    "octracloud": "./cli/cloud.mjs",
-    "octra-cloud": "./cli/cloud.mjs"
+    "octra-cli": "cli/cloud.mjs",
+    "octra": "cli/cloud.mjs",
+    "octracloud": "cli/cloud.mjs",
+    "octra-cloud": "cli/cloud.mjs"
   },
   "files": [
     "LICENSE",

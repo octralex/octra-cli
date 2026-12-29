@@ -809,6 +809,7 @@ struct Meta {
     member_count: u32,
     blob_count: u32,
     secret_count: u32,
+    write_seq: u64,
     kv_entries: u32,
     kv_bytes: u64,
     owner: Sl,
@@ -820,7 +821,7 @@ struct Meta {
 const EMPTY_META: Meta = Meta {
     initialized: false, archived: false, read_only: false,
     shard_index: 1, key_epoch: 0, ctx_count: 0, handoff_count: 0,
-    member_count: 0, blob_count: 0, secret_count: 0, kv_entries: 0, kv_bytes: 0,
+    member_count: 0, blob_count: 0, secret_count: 0, write_seq: 0, kv_entries: 0, kv_bytes: 0,
     owner: EMPTY, enc_meta: EMPTY, salt: EMPTY, prev: EMPTY, next: EMPTY,
 };
 static mut META: Meta = EMPTY_META;
@@ -846,18 +847,24 @@ fn load_meta() -> bool {
         let sc = r_u32();
         if r_ok() { m.secret_count = sc; }
     }
+    if unsafe { R_I + 8 <= R_LEN } {
+        let ws = r_u64();
+        if r_ok() { m.write_seq = ws; }
+    }
     true
 }
 
 #[inline(never)]
 fn save_meta() -> bool {
     let m = meta_mut();
+    m.write_seq = m.write_seq.saturating_add(1);
     w_new();
     w_u8(m.initialized as u8); w_u8(m.archived as u8); w_u8(m.read_only as u8);
     w_u32(m.shard_index); w_u32(m.key_epoch); w_u32(m.ctx_count); w_u32(m.handoff_count);
     w_u32(m.member_count); w_u32(m.blob_count); w_u32(m.kv_entries); w_u64(m.kv_bytes);
     w_bs(m.owner); w_bs(m.enc_meta); w_bs(m.salt); w_bs(m.prev); w_bs(m.next);
     w_u32(m.secret_count);
+    w_u64(m.write_seq);
     k_c(c"m".as_ptr()); k_put_sl(w_cur(), false)
 }
 
@@ -1238,7 +1245,7 @@ fn w_secret_json(include_value: bool) {
     w_u8(b'}');
 }
 
-const U_METHODS: &[u8] = b"init\0register_vault\0set_member\0set_profile\0set_member_keys\0update_pw_wraps\0rotate_key_epoch\0put_context\0create_handoff\0claim_handoff\0add_handoff_note\0complete_handoff\0put_blob\0set_read_only\0spawn_next\0seal_next\0import_member\0put_secret";
+const U_METHODS: &[u8] = b"init\0register_vault\0set_member\0set_profile\0set_member_keys\0update_pw_wraps\0rotate_key_epoch\0put_context\0create_handoff\0claim_handoff\0add_handoff_note\0complete_handoff\0put_blob\0set_read_only\0spawn_next\0seal_next\0import_member\0put_secret\0import_handoff";
 const Q_METHODS: &[u8] = b"get_meta\0get_epoch_keys\0get_vault\0get_member\0get_members\0get_context\0get_contexts\0get_handoff\0get_handoffs\0get_handoff_notes\0get_blob\0get_secret\0get_secrets";
 
 fn run_entry(ptr: i32, len: i32, is_view: bool) -> i32 {
@@ -1615,9 +1622,10 @@ fn handle_update() {
 
         15 => {
             if !require_owner(caller, true) { return; }
-            let next = p_t(0);
+            let (next, exp_seq) = (p_t(0), p_opt_i64(1, -1));
             if !ok() { return; }
             if !is_valid_addr(next) { return err(231); }
+            if exp_seq >= 0 && m.write_seq != (exp_seq as u64) { return err(232); }
             m.next = next; m.archived = true;
             if save_meta() { emit_ev(c"ShardSealed".as_ptr(), next); write_s(next); }
         }
@@ -1687,6 +1695,30 @@ fn handle_update() {
             }
         }
 
+        18 => {
+            if !require_owner(caller, false) { return; }
+            let (status, priority, ctx_cid, lease_i64) = (p_opt_u32(0, 0), p_opt_u32(1, 1), p_opt_u32(2, 0), p_opt_i64(3, 0));
+            let (author, claimer, payload, res_pl) = (p_t(4), p_ot(5), p_b(6), p_o(7));
+            if !ok() { return; }
+            if status > 3 || priority > 3 || lease_i64 < 0 || (ctx_cid > 0 && ctx_cid > m.ctx_count) { return err(148); }
+            if !is_valid_addr(author) || (!sl_empty(claimer) && !is_valid_addr(claimer)) { return err(201); }
+            if !require_e2e3(payload, m.key_epoch, MAX_HANDOFF_PAYLOAD) { return; }
+            if !sl_empty(res_pl) && !require_e2e3(res_pl, m.key_epoch, MAX_HANDOFF_PAYLOAD) { return; }
+
+            m.handoff_count = m.handoff_count.saturating_add(1);
+            let h = hnd_mut();
+            h.hid = m.handoff_count; h.status = status as u8; h.priority = priority as u8;
+            h.created = ep; h.updated = ep; h.lease_until = lease_i64 as u64;
+            h.ctx_cid = ctx_cid; h.notes = 0;
+            h.author = author; h.claimer = claimer; h.payload = payload; h.result = res_pl;
+            let out_hid = h.hid;
+            if save_handoff() && save_meta() {
+                w_new(); w_dec(out_hid as u64);
+                emit_ev(c"HandoffImported".as_ptr(), w_cur());
+                write_u64(out_hid as u64);
+            }
+        }
+
         _ => err(99),
     }
 }
@@ -1712,6 +1744,7 @@ fn handle_query() {
             w_j32(c"ctx_count".as_ptr(), m.ctx_count);
             w_j32(c"handoff_count".as_ptr(), m.handoff_count);
             w_j32(c"secret_count".as_ptr(), m.secret_count);
+            w_ju(c"write_seq".as_ptr(), m.write_seq);
             w_j32(c"member_count".as_ptr(), m.member_count);
             w_j32(c"indexed_members".as_ptr(), member_index_count());
             w_j32(c"blob_count".as_ptr(), m.blob_count);

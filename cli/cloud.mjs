@@ -19,7 +19,7 @@ import {
 } from '../lib/session.mjs';
 import { promptPassword, startInteractiveShell } from '../lib/tui.mjs';
 import { generateExternalWallet, normalizeChain } from '../lib/wallets.mjs';
-import { printPrivacyBriefing, runSetupWizard } from '../lib/wizard.mjs';
+import { printPrivacyBriefing, runSetupWizard, seedStarterContexts } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__file), '..');
@@ -359,7 +359,7 @@ async function main() {
   }
 
   if (!cmd || cmd === 'shell') {
-    const { circleId } = resolveTarget(opts);
+    const { cfg, network, circleId } = resolveTarget(opts);
     if (!CIRCLE_RE.test(circleId)) {
       const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
       const client = await runSetupWizard({
@@ -373,6 +373,14 @@ async function main() {
       return;
     }
     const client = await getUnlockedClient(opts);
+    if (cfg.setup_complete === false) {
+      await seedStarterContexts(client, {
+        cloudName: cfg.cloud_name || 'My Private Agent Cloud',
+        handle: cfg.handle || client.handle || 'owner',
+        networkId: cfg.network || network,
+        circleId: client.circleId
+      });
+    }
     await startInteractiveShell({ client, cloudCliPath: __file });
     return;
   }

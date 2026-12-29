@@ -8,7 +8,7 @@ Run `npx octracloud` from any laptop to bootstrap a dedicated encrypted Octra Ci
 
 - Network: `octra-devnet-9871-cluster` (`https://devnet.octrascan.io/rpc`)
 - Circle ID: `octA5LAwzKmEFA4PBDUfe2AWuTsttudY3syYUGpn2FDLU23`
-- Program: `octracloud-wasm/1.2` (`dist/agent-cloud.wasm`, `21,512` bytes `#![no_std]` Rust with 0 crates, `wasm-opt -Oz`, SHA-256 `2fcc1477423ab30884c7dd707f6b7e57f524a81d23f435ca5ad97702315c7469`)
+- Program: `octracloud-wasm/1.2` (`dist/agent-cloud.wasm`, `22,106` bytes `#![no_std]` Rust with 0 crates, `wasm-opt -Oz`, SHA-256 `9da5b97fc23c7481a2eba0278efa1c3f0a3193ec898f6ab9c05c45aa4c975618`)
 - Public receipt: `deployment.devnet.json`
 
 ## Install & Autonomous Onboarding
@@ -29,7 +29,7 @@ On first run, `octracloud` walks through the full autonomous setup:
 1. Explains the onchain workflow and exact privacy guarantees (what is encrypted vs. what remains observable onchain).
 2. Lets you **Create a new private cloud** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.
 3. Generates a fresh Ed25519 Octra wallet (or imports an existing wallet JSON), displays exact funding instructions (including official Octra mainnet bridging and client docs), and auto-polls onchain balance until funding confirms. Unused OCT stays 100% yours and can be withdrawn anytime via `octracloud withdraw`.
-4. Deploys `octracloud-wasm/1.1`, initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
+4. Deploys `octracloud-wasm/1.2`, initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
 5. Scans `claude`, `codex`, `kimi`, and `agy`, runs native login flows if needed, wires secret-free MCP (`octracloud`, 15 tools) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the interactive terminal cloud.
 
 ## Security & Privacy Guarantees

@@ -216,7 +216,7 @@ test('manifest exposes all methods and wasm binary is compact', () => {
     'init', 'register_vault', 'set_member', 'set_profile', 'set_member_keys',
     'update_pw_wraps', 'rotate_key_epoch', 'put_context', 'create_handoff',
     'claim_handoff', 'add_handoff_note', 'complete_handoff', 'put_blob', 'put_secret',
-    'set_read_only', 'spawn_next', 'seal_next', 'import_member'
+    'set_read_only', 'spawn_next', 'seal_next', 'import_member', 'import_handoff'
   ]) {
     assert.ok(names.has(req), `missing method ${req}`);
   }
@@ -405,4 +405,36 @@ test('secrets vault enforces E2E3, CAS, admin guards for wallets & agent-readabl
   assert.equal(full.rev, 2);
   assert.equal(full.meta_payload, ct(1, 'N'));
   assert.equal(full.secret_payload, ct(1, 'W'));
+});
+
+test('write_seq increments on mutations, conditional seal_next rejects stale sequence, and import_handoff preserves active claim', () => {
+  const h = new MockHost();
+  assert.equal(h.update(OWNER, 'init', [ct(1), SALT1, PW1]).code, 0);
+  assert.equal(h.update(OWNER, 'set_member', [AGENT_A, 1, 0, PK1, ct(1)]).code, 0);
+
+  const seq0 = h.viewJson('get_meta').write_seq;
+  assert.ok(seq0 >= 2);
+  assert.equal(h.update(AGENT_A, 'put_context', [SLOT1, 0, 0, ct(1, 'A')]).code, 0);
+  const seq1 = h.viewJson('get_meta').write_seq;
+  assert.equal(seq1, seq0 + 1);
+
+  assert.equal(h.update(AGENT_A, 'import_handoff', [1, 2, 1, 1500, OWNER, AGENT_A, ct(1, 'H'), '']).code, 190);
+  assert.equal(h.update(OWNER, 'import_handoff', [1, 2, 1, 1500, OWNER, AGENT_A, 'plaintext', '']).code, 133);
+  const imp = h.update(OWNER, 'import_handoff', [1, 2, 1, 1500, OWNER, AGENT_A, ct(1, 'H'), '']);
+  assert.equal(imp.code, 0);
+  assert.equal(imp.value, 1);
+
+  const hf = h.viewJson('get_handoff', [1]);
+  assert.equal(hf.status, 1);
+  assert.equal(hf.priority, 2);
+  assert.equal(hf.ctx_cid, 1);
+  assert.equal(hf.author, OWNER);
+  assert.equal(hf.claimer, AGENT_A);
+  assert.equal(hf.lease_until, 1500);
+
+  const seqNow = h.viewJson('get_meta').write_seq;
+  assert.equal(h.update(OWNER, 'seal_next', [CHILD, seqNow - 1]).code, 232);
+  assert.equal(h.viewJson('get_meta').archived, false);
+  assert.equal(h.update(OWNER, 'seal_next', [CHILD, seqNow]).code, 0);
+  assert.equal(h.viewJson('get_meta').archived, true);
 });

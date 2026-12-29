@@ -1,6 +1,6 @@
 {
   "name": "octracloud",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Zero-dependency private, password-protected onchain agent cloud on Octra for encrypted contexts, handoffs, secrets, and external wallets across claude, codex, kimi, and agy.",
   "type": "module",
   "license": "MIT",

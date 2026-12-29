@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { buildCloudBriefing } from '../lib/agents.mjs';
 import { AgentCloudClient, splitUtf8ByByteBudget } from '../lib/client.mjs';
@@ -307,5 +308,175 @@ test('custom RPC preserves explicit mainnet label and wizard persists Circle ID 
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
     assert.ok(typeof loadLocalConfig === 'function');
+  }
+});
+
+test('rollover retries transient blob read, aborts on persistent blob failure, preserves claimed lease and watch-only wallets, and guards against concurrent edits', async (t) => {
+  const parentId = mkAddr(996);
+  const childId1 = mkAddr(995);
+  const childId2 = mkAddr(994);
+  const childId3 = mkAddr(993);
+  const parent = new MockHost();
+  const child1 = new MockHost();
+  const child2 = new MockHost();
+  const child3 = new MockHost();
+  parent.spawnReturn = childId1;
+  const circles = new Map([[parentId, parent], [childId1, child1], [childId2, child2], [childId3, child3]]);
+  const wasmPath = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+  const rpcUrl = 'https://offline.invalid';
+
+  let blobFailsRemaining = 0;
+  let concurrentHook = null;
+
+  t.mock.method(Rpc.prototype, 'call', async () => { throw new Error('unexpected external call'); });
+  t.mock.method(Rpc.prototype, 'viewJson', async (id, method, args) => {
+    if (id === parentId && method === 'get_blob' && blobFailsRemaining > 0) {
+      blobFailsRemaining -= 1;
+      throw new Error('transient blob read outage');
+    }
+    return circles.get(id).viewJson(method, args);
+  });
+  t.mock.method(Signer.prototype, 'deployWasmCircle', async () => ({ ok: true, circle_id: parentId }));
+  t.mock.method(Signer.prototype, 'circleCall', async function (id, method, args) {
+    if (id === parentId && method === 'seal_next' && concurrentHook) {
+      const fn = concurrentHook;
+      concurrentHook = null;
+      await fn();
+    }
+    const r = circles.get(id).update(this.address, method, args);
+    return { ok: r.code === 0, receipt_return: r.value, receipt_error: `WASM ${r.code}` };
+  });
+
+  const password = generatePassphrase();
+  const wallet = generateWallet();
+  const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet, password, wasmPath });
+  const bigBody = 'M'.repeat(42000) + '🚀';
+  await client.putContext({ slot: 'docs/big', body: bigBody });
+  await client.putContext({ slot: 'docs/old', body: 'archived note', archive: true });
+  await client.putSecret({ name: '1', kind: 'wallet', chain: 'octra', address: mkAddr(145), value: '', description: 'watch-only' });
+  const { hid } = await client.createHandoff({ title: 'Claimed work', toAgent: 'codex' });
+  const claim = await client.claimHandoff(hid, { lease: 250, note: 'working on it' });
+  await client.addHandoffNote(hid, { body: 'second note' });
+  const doneH = await client.createHandoff({ title: 'Finished work', toAgent: 'claude' });
+  await client.updateHandoffStatus(doneH.hid, 'done', { summary: 'shipped' });
+
+  blobFailsRemaining = 10;
+  await assert.rejects(() => client.rollover(wasmPath), /transient blob read outage/);
+  assert.equal(parent.viewJson('get_meta').archived, false);
+  assert.equal(parent.viewJson('get_meta').read_only, false);
+
+  blobFailsRemaining = 0;
+  parent.spawnReturn = childId2;
+  concurrentHook = async () => {
+    parent.update(wallet.address, 'set_read_only', [0]);
+    await client.putContext({ slot: 'docs/big', body: 'updated before seal', expectedRev: 1 });
+  };
+  await assert.rejects(() => client.rollover(wasmPath), /stale revision|WASM 232/i);
+  assert.equal(parent.viewJson('get_meta').archived, false);
+  assert.equal((await client.getContext('docs/big')).body, 'updated before seal');
+
+  await client.putContext({ slot: 'docs/big', body: bigBody, expectedRev: 2 });
+  parent.spawnReturn = childId3;
+  blobFailsRemaining = 1;
+  const receipt = await client.rollover(wasmPath);
+  assert.equal(receipt.next_circle, childId3);
+  assert.equal(receipt.migrated_contexts, 1);
+  assert.equal(receipt.migrated_handoffs, 1);
+  assert.equal(receipt.migrated_secrets, 1);
+
+  const reopened = await AgentCloudClient.unlock({ rpcUrl, circleId: parentId, handle: 'owner', password });
+  assert.equal(reopened.circleId, childId3);
+  assert.equal((await reopened.getContext('docs/big')).body, bigBody);
+  assert.equal(await reopened.getContext('docs/old'), null);
+  const migratedH = await reopened.getHandoff(1, true);
+  assert.equal(migratedH.status, 'claimed');
+  assert.equal(migratedH.claimer, wallet.address);
+  assert.equal(migratedH.lease_until, claim.lease_until);
+  assert.equal(migratedH.timeline.length, 2);
+  const wallets = await reopened.listWallets();
+  assert.equal(wallets.wallets.length, 1);
+  assert.equal(wallets.wallets[0].name, '1');
+  assert.equal(wallets.wallets[0].address, mkAddr(145));
+});
+
+test('custom RPC network validation rejects mismatched, empty, or unreachable chain IDs before funding', async (t) => {
+  for (const [reported, expectFunding] of [
+    ['octra-mainnet', true],
+    ['octra-devnet-9871-cluster', false],
+    ['octra-staging', false],
+    ['', false],
+    [null, false]
+  ]) {
+    const stop = new Error('reached funding prompt');
+    let reached = false;
+    t.mock.method(readline, 'createInterface', () => ({ close() {}, question(_, cb) { cb(''); } }));
+    t.mock.method(console, 'log', (line) => {
+      if (String(line).includes('Fund Your Octra Cloud Wallet')) {
+        reached = true;
+        throw stop;
+      }
+    });
+    const origWrite = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (file, ...rest) => {
+      if (String(file).endsWith('.wallet.json')) return;
+      return origWrite(file, ...rest);
+    });
+    t.mock.method(Rpc.prototype, 'runtimeVersion', async () => {
+      if (reported === null) throw new Error('rpc unreachable');
+      return { chain_id: reported };
+    });
+    let err = null;
+    try {
+      await runSetupWizard({ presetNetwork: 'mainnet', presetRpc: 'https://offline.invalid' });
+    } catch (e) {
+      err = e;
+    }
+    assert.equal(reached, expectFunding);
+    if (expectFunding) assert.equal(err, stop);
+    else assert.match(err?.message || '', /custom RPC endpoint/i);
+  }
+});
+
+test('interrupted starter setup completes missing starter slot on ordinary CLI relaunch', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-resume-'));
+  try {
+    fs.writeFileSync(path.join(tmpHome, 'config.json'), JSON.stringify({
+      network: 'devnet',
+      rpc_url: 'https://offline.invalid',
+      circle_id: CHILD,
+      cloud_name: 'Resume Cloud',
+      handle: 'owner',
+      owner: OWNER,
+      setup_complete: false
+    }, null, 2));
+    const script = `
+      import path from 'node:path';
+      import { AgentCloudClient } from './lib/client.mjs';
+      import { loadLocalConfig } from './lib/session.mjs';
+      globalThis.fetch = async () => { throw new Error('offline'); };
+      const cfg = loadLocalConfig();
+      AgentCloudClient.unlock = async () => ({
+        circleId: cfg.circle_id,
+        handle: cfg.handle,
+        signer: { address: cfg.owner },
+        async getContext(slot) { return slot === 'memory/charter' ? { slot } : null; },
+        async putContext({ slot }) { console.log('SEEDED:' + slot); },
+        getStatus() { throw new Error('OPENED_DASHBOARD'); }
+      });
+      process.argv = [process.execPath, path.resolve('cli/cloud.mjs')];
+      await import('./cli/cloud.mjs');
+    `;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 6000,
+      env: { HOME: tmpHome, OCTRA_CLOUD_HOME: tmpHome, PATH: process.env.PATH }
+    });
+    assert.match(res.stderr, /OPENED_DASHBOARD/);
+    assert.ok(res.stdout.includes('SEEDED:memory/decisions'));
+    assert.ok(!res.stdout.includes('SEEDED:memory/charter'));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(tmpHome, 'config.json'), 'utf8')).setup_complete, true);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }
 });

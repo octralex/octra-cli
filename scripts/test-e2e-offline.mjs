@@ -411,7 +411,7 @@ test('custom RPC network validation rejects mismatched, empty, or unreachable ch
     let reached = false;
     t.mock.method(readline, 'createInterface', () => ({ close() {}, question(_, cb) { cb(''); } }));
     t.mock.method(console, 'log', (line) => {
-      if (String(line).includes('Fund Your Octra Wallet')) {
+      if (String(line).toLowerCase().includes('fund your octra wallet')) {
         reached = true;
         throw stop;
       }
@@ -1005,5 +1005,35 @@ test('built-in primary octra wallet and natural-language intents cover OCT trans
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('loadLocalConfig auto-migrates legacy ~/.octra-cloud/config.json into ~/.octra/config.json', () => {
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-migrate-'));
+  try {
+    const legacyDir = path.join(fakeHome, '.octra-cloud');
+    fs.mkdirSync(legacyDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(legacyDir, 'config.json'), JSON.stringify({
+      network: 'devnet',
+      circle_id: CHILD,
+      handle: 'alex',
+      setup_complete: true
+    }), { mode: 0o600 });
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { loadLocalConfig } from './lib/session.mjs';
+      console.log(JSON.stringify(loadLocalConfig()));
+    `], {
+      cwd: ROOT,
+      encoding: 'utf8',
+      timeout: 6000,
+      env: { HOME: fakeHome, PATH: process.env.PATH }
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const loaded = JSON.parse(res.stdout.trim());
+    assert.equal(loaded.circle_id, CHILD);
+    assert.equal(loaded.handle, 'alex');
+    assert.ok(fs.existsSync(path.join(fakeHome, '.octra', 'config.json')));
+  } finally {
+    fs.rmSync(fakeHome, { recursive: true, force: true });
   }
 });

@@ -233,6 +233,14 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.equal(hf.action, 'handoff_create');
   assert.equal(hf.to_agent, 'codex');
 
+  const hfAntigravity = parseIntent('handoff to antigravity: audit rollout');
+  assert.equal(hfAntigravity.action, 'handoff_create');
+  assert.equal(hfAntigravity.to_agent, 'agy');
+
+  const hfClaudeCode = parseIntent('handoff to claude code: review patch');
+  assert.equal(hfClaudeCode.action, 'handoff_create');
+  assert.equal(hfClaudeCode.to_agent, 'claude');
+
   const mem = parseIntent('remember projects/app: deployed v0.3.3');
   assert.equal(mem.action, 'ctx_put');
   assert.equal(mem.slot, 'projects/app');

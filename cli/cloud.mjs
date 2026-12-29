@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGENT_IDS, connectAgent, inspectAllAgents, launchAgent, unwireAgentIntegration } from '../lib/agents.mjs';
+import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgents, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
 import { AgentCloudClient } from '../lib/client.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
 import { executeIntent } from '../lib/intents.mjs';
@@ -13,6 +13,7 @@ import { Rpc } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
   DEFAULT_SOCK,
+  legacySocketPath,
   loadLocalConfig,
   pingSession,
   runSessionDaemonFromStdin,
@@ -71,7 +72,7 @@ function printOut(data, asJson = false) {
   }
 }
 
-async function resolvePassword(opts, promptLabel = 'Workspace password: ') {
+async function resolvePassword(opts, promptLabel = 'workspace password: ') {
   if (typeof opts.password === 'string' && opts.password) return opts.password;
   if (process.env.OCTRA_PASSWORD) return process.env.OCTRA_PASSWORD;
   if (process.env.OCTRA_CLOUD_PASSWORD) return process.env.OCTRA_CLOUD_PASSWORD;
@@ -141,44 +142,44 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK)
 }
 
 function showHelp() {
-  console.log(`octra: zero-dependency Octra CLI, JS SDK, wallet & intent engine, and encrypted onchain agent workspace
+  console.log(`octra cli: zero-dependency octra cli, js sdk, wallet & intent engine, and encrypted onchain agent workspace
 
 getting started:
-  octra                                               Run first-time setup wizard, or open arrow-key terminal TUI
-  octra init [--devnet | --mainnet]                   Guided onboarding: wallet, funding, Circle deploy, agent setup
-  octra privacy                                       Explain workflow, intents, and E2E3 encryption guarantees
+  octra                                               run first-time setup wizard, or open prompt-first terminal tui
+  octra init [--devnet | --mainnet]                   guided onboarding: wallet, funding, circle deploy, agent setup
+  octra privacy                                       explain workflow, intents, and e2e3 encryption guarantees
   octra deploy --wallet <json> [--devnet|--mainnet] [--name "..."] [--handle owner]
   octra join --circle <oct...> [--devnet|--mainnet] [--handle owner]
-  octra unlock [--ttl 1800]                           Unlock into in-memory 0600 UNIX-socket daemon
-  octra lock                                          Immediately lock daemon and wipe RAM keys
-  octra status [--json]                               Show circle state, key epoch, balance, and subs
-  octra balance                                       Check built-in Octra wallet balance
-  octra withdraw <oct...> --amount <oct>              Withdraw OCT back to a self-custody wallet
+  octra unlock [--ttl 1800]                           unlock into in-memory 0600 unix-socket daemon
+  octra lock                                          immediately lock daemon and wipe ram keys
+  octra status [--json]                               show circle state, key epoch, balance, and agents
+  octra balance                                       check built-in octra wallet balance
+  octra withdraw <oct...> --amount <oct>              withdraw oct back to a self-custody wallet
 
-intents (natural language across Octra, Circles, handoffs & cross-chain):
+intents (natural language across octra, circles, handoffs & cross-chain):
   octra do "send 2 oct to <oct...|wallet|handle>" [--propose] [--yes]
   octra do "send 0.01 eth on base to 0x..." [--propose] [--yes]
   octra do "call circle <oct...> <method> [json_params]" [--propose] [--yes]
   octra do "handoff to codex: <task>" | "remember <slot>: <note>" | "check balances"
 
-circles & cross-chain RPC:
+circles & cross-chain rpc:
   octra circle info <circle_id> [--devnet|--mainnet|--rpc <url>]
   octra circle view <circle_id> <method> [--params '[...]'] [--devnet|--mainnet|--rpc <url>]
   octra circle call <circle_id> <method> [--params '[...]']
   octra chain call --chain <id> --method <rpc> [--params '[...]'] [--wallet <name>]
 
-subscriptions (claude, codex, kimi, agy):
-  octra subs [--json]                                 Check auth & wiring for all 4 agent subscriptions
-  octra connect [claude|codex|kimi|agy|all] [--login] [--skip-login]
-  octra disconnect [claude|codex|kimi|agy|all]
+subscriptions (claude code, codex, kimi, antigravity):
+  octra subs [--json]                                 check auth & wiring for all 4 agent subscriptions
+  octra connect [claude|codex|kimi|antigravity|all] [--login] [--skip-login]
+  octra disconnect [claude|codex|kimi|antigravity|all]
 
-shared contexts (E2E3 encrypted + CAS revisioned):
+shared contexts (e2e3 encrypted + cas revisioned):
   octra ctx ls [--all]
   octra ctx get <slot|cid> [--raw]
   octra ctx put <slot> (--body "..." | --file <path>) [--title "..."] [--tags "a,b"] [--agent <id>] [--rev N] [--pin]
   octra ctx rm <slot>
 
-cross-agent handoffs (E2E3 encrypted + epoch leases):
+cross-agent handoffs (e2e3 encrypted + epoch leases):
   octra handoff ls [--status open|claimed|done|all] [--to <agent>]
   octra handoff show <hid>
   octra handoff new --title "..." [--from <agent>] [--to <agent|any>] [--summary "..."] [--body "..."] [--next "a|b"] [--refs "x,y"] [--ctx <slot>] [--priority normal]
@@ -186,31 +187,31 @@ cross-agent handoffs (E2E3 encrypted + epoch leases):
   octra handoff note <hid> --body "..." [--agent <id>]
   octra handoff done|release|cancel <hid> [--summary "..."] [--body "..."] [--agent <id>]
 
-secrets & multi-chain wallets (HKDF subkey + policy-gated):
+secrets & multi-chain wallets (hkdf subkey + policy-gated):
   octra secret ls [--kind all|secret|env|wallet|ssh_key]
   octra secret set <name> [--kind secret|env|ssh_key] [--policy owner-only|env-only|agent-readable] [--desc "..."] [--value "..." | --file <path>]
   octra secret get <name> [--raw]
   octra secret rm <name>
-  octra exec --secret <name1,name2> -- <cmd...>       Inject decrypted secret(s) into subprocess env in RAM
-  octra wallet ls                                     List built-in octra + stored external wallets
+  octra exec --secret <name1,name2> -- <cmd...>       inject decrypted secret(s) into subprocess env in ram
+  octra wallet ls                                     list built-in octra + stored external wallets
   octra wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."]
   octra wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>]
   octra wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>]
-  octra wallet balance <octra|name>                   Query live native balance on Octra or external chain RPC
-  octra wallet tokens <name> [--tokens 0x...,]        Query SPL (Solana) or ERC-20 (EVM) token balances
+  octra wallet balance <octra|name>                   query live native balance on octra or external chain rpc
+  octra wallet tokens <name> [--tokens 0x...,]        query spl (solana) or erc-20 (evm) token balances
   octra wallet send <octra|name> --to <addr|name> [--amount <amt>] [--method <m> --params '[...]'] [--data 0x...] [--yes]
-  octra wallet sign <octra|name> --message "..."      Sign Octra Ed25519, EVM EIP-191, or Solana Ed25519 message
-  octra wallet proposals [--status pending|all]       List pending/executed tx & signature proposals from agents
-  octra wallet approve|reject <id>                    Approve (sign & broadcast) or reject a pending proposal
+  octra wallet sign <octra|name> --message "..."      sign octra ed25519, evm eip-191, or solana ed25519 message
+  octra wallet proposals [--status pending|all]       list pending/executed tx & signature proposals from agents
+  octra wallet approve|reject <id>                    approve (sign & broadcast) or reject a pending proposal
 
-agent launcher (injects decrypted context + 21 live MCP tools):
-  octra run <claude|codex|kimi|agy> [--handoff <hid>] [--ctx <slot1,slot2>] [--claim] [--print] [--prompt "..."]
+agent launcher (injects decrypted context + 21 live mcp tools):
+  octra run <claude|codex|kimi|antigravity> [--handoff <hid>] [--ctx <slot1,slot2>] [--claim] [--print] [--prompt "..."]
 
 security & admin:
-  octra wallet-new [--out <path>]                     Generate a new Ed25519 Octra wallet
+  octra wallet-new [--out <path>]                     generate a new ed25519 octra wallet
   octra members | member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]
   octra passwd | rotate-key [--revoke <oct...>] | upgrade [--wasm <path>] | rollover [--wasm <path>] | set-read-only on|off
-  octra mcp-server                                    Run zero-dependency MCP stdio server (21 tools)
+  octra mcp-server                                    run zero-dependency mcp stdio server (21 tools)
 
 networks: --devnet (https://devnet.octrascan.io/rpc) | --mainnet (https://octra.network/rpc) | --rpc <url>`);
 }
@@ -269,13 +270,13 @@ async function main() {
     const subs = inspectAllAgents();
     if (opts.json) { printOut(subs, true); return; }
     for (const s of subs) {
-      const tag = !s.installed ? 'MISSING' : (!s.authenticated ? 'NOT_LOGGED_IN' : (s.wired ? 'CONNECTED' : 'LOGGED_IN_UNWIRED'));
-      console.log(`${s.id.padEnd(7)} ${tag.padEnd(18)} [${s.wire_mode || '-'}] ${s.detail}`);
+      const tag = !s.installed ? 'missing' : (!s.authenticated ? 'not_logged_in' : (s.wired ? 'connected' : 'logged_in_unwired'));
+      console.log(`${agentDisplayName(s.id).padEnd(13)} ${tag.padEnd(18)} [${s.wire_mode || '-'}] ${s.detail}`);
     }
     return;
   }
   if (cmd === 'connect') {
-    const targets = (!pos[1] || pos[1] === 'all') ? AGENT_IDS : [pos[1]];
+    const targets = (!pos[1] || pos[1] === 'all') ? AGENT_IDS : [resolveAgentId(pos[1])];
     const results = [];
     for (const id of targets) {
       results.push(await connectAgent(id, {
@@ -286,20 +287,24 @@ async function main() {
     }
     if (opts.json) { printOut(results, true); return; }
     for (const r of results) {
-      if (r.ok) console.log(`OK   ${r.id.padEnd(7)} ${r.wired.detail} (${r.status.detail})`);
-      else console.log(`FAIL ${r.id.padEnd(7)} ${r.error}`);
+      if (r.ok) console.log(`ok   ${agentDisplayName(r.id).padEnd(13)} ${r.wired.detail} (${r.status.detail})`);
+      else console.log(`fail ${agentDisplayName(r.id).padEnd(13)} ${r.error}`);
     }
     if (results.some((r) => !r.ok)) process.exitCode = 1;
     return;
   }
   if (cmd === 'disconnect') {
-    const targets = (!pos[1] || pos[1] === 'all') ? AGENT_IDS : [pos[1]];
+    const targets = (!pos[1] || pos[1] === 'all') ? AGENT_IDS : [resolveAgentId(pos[1])];
     const results = targets.map((id) => unwireAgentIntegration(id));
     printOut(results, true);
     return;
   }
   if (cmd === 'lock') {
     const sock = activeSocketPath();
+    const legacy = legacySocketPath();
+    if (legacy && legacy !== sock) {
+      try { await sessionCall('lock', {}, legacy, 3000); } catch {}
+    }
     const p = await pingSession(sock);
     if (!p) { printOut({ ok: true, locked: true, note: 'already locked' }, true); return; }
     const res = await sessionCall('lock', {}, sock, 5000);
@@ -962,8 +967,8 @@ async function main() {
   }
 
   if (cmd === 'run') {
-    const agentId = pos[1];
-    if (!AGENT_IDS.includes(agentId)) throw new Error(`usage: octra run <${AGENT_IDS.join('|')}> [options]`);
+    const agentId = resolveAgentId(pos[1], false);
+    if (!AGENT_IDS.includes(agentId)) throw new Error('usage: octra run <claude|codex|kimi|antigravity> [options]');
     const client = activeSock ? null : await getUnlockedClient(opts);
     const res = await launchAgent(agentId, {
       client,

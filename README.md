@@ -2,7 +2,7 @@
 
 Zero-dependency Octra CLI, JavaScript SDK, built-in wallet and intent engine, and encrypted onchain agent workspace (`devnet` and `mainnet`).
 
-Run `npx octra-cli@latest` from any laptop to generate (or import) an Ed25519 Octra wallet, deploy a private E2E3-encrypted Octra Circle for shared memory, cross-agent handoffs, policy-gated secrets, and promptable ETH/Base/Arbitrum/Solana/Octra wallets, and connect `claude`, `codex`, `kimi`, and `agy` via 21 secret-free MCP tools.
+Run `npx octra-cli@latest` from any laptop to generate (or import) an Ed25519 Octra wallet, deploy a private E2E3-encrypted Octra Circle for shared memory, cross-agent handoffs, policy-gated secrets, and promptable ETH/Base/Arbitrum/Solana/Octra wallets, and connect `claude code`, `codex`, `kimi`, and `antigravity` via 21 secret-free MCP tools.
 
 ## Install & Autonomous Onboarding
 
@@ -32,7 +32,7 @@ On first run, `octra` walks through the full autonomous setup:
 2. Lets you **Create a new Octra workspace** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.
 3. Generates a fresh Ed25519 Octra wallet (or imports an existing wallet JSON), shows exact funding instructions, and auto-polls onchain balance until funding confirms. This becomes your built-in primary `octra` wallet; funds stay 100% yours and withdrawable anytime via `octra withdraw`.
 4. Deploys the `#![no_std]` Rust `wasm_v1` Circle (`dist/agent-cloud.wasm`), initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
-5. Scans `claude`, `codex`, `kimi`, and `agy`, wires 21 secret-free MCP tools (`octra`, including `cloud_intent`) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the full-screen arrow-key terminal TUI.
+5. Scans `claude code`, `codex`, `kimi`, and `antigravity`, wires 21 secret-free MCP tools (`octra`, including `cloud_intent`) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the prompt-first terminal TUI.
 
 ## Security & Privacy Guarantees
 
@@ -67,7 +67,7 @@ octra circle info <circle_id>
 octra circle view <circle_id> get_meta
 octra circle call <circle_id> <method> --params '[...]'
 
-# Check or connect claude, codex, kimi, and agy subscriptions
+# Check or connect claude code, codex, kimi, and antigravity subscriptions
 octra subs
 octra connect all
 
@@ -109,7 +109,7 @@ octra chain call --chain base --method eth_blockNumber --params '[]'
 # Launch any connected agent with decrypted contexts, handoffs, and 21 MCP tools
 octra run claude --handoff 2
 octra run codex --handoff 2
-octra run agy --ctx memory/charter
+octra run antigravity --ctx memory/charter
 octra run kimi --handoff 2
 
 # Operating wallet & Circle maintenance

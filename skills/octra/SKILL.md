@@ -5,7 +5,7 @@ description: Run natural-language Octra and cross-chain intents, manage encrypte
 
 # octra Skill
 
-Use this skill whenever the user asks to send OCT or cross-chain transfers, call Octra Circles, query wallet balances, share encrypted project memory across `claude`, `codex`, `kimi`, and `agy`, or coordinate cross-agent handoffs.
+Use this skill whenever the user asks to send OCT or cross-chain transfers, call Octra Circles, query wallet balances, share encrypted project memory across `claude code`, `codex`, `kimi`, and `antigravity`, or coordinate cross-agent handoffs.
 
 All reads and writes go through the locally unlocked `0600` session socket (`OCTRA_SOCK`) so passwords and private keys never appear in prompts or command arguments.
 

@@ -62,10 +62,11 @@ import {
   verifyResourceComputeFinished,
   verifyValidatorSetProof
 } from '../lib/compute.mjs';
-import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
+import { buildCloudBriefing, inspectAllAgents, resolveAgentId } from '../lib/agents.mjs';
 import * as sdk from '../index.mjs';
 import { parseIntent, tryParseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
+import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
 import { deployPayloadJson } from '../lib/rpc.mjs';
 import { pkcs8FromRawEd25519, verifyEd25519 } from '../lib/crypto.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
@@ -271,6 +272,11 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.equal(hfAntigravity.action, 'handoff_create');
   assert.equal(hfAntigravity.to_agent, 'agy');
 
+  const hfGemini = parseIntent('handoff to gemini: test in-chat approvals');
+  assert.equal(hfGemini.action, 'handoff_create');
+  assert.equal(hfGemini.to_agent, 'agy');
+  assert.equal(resolveAgentId('gemini'), 'agy');
+
   const hfClaudeCode = parseIntent('handoff to claude code: review patch');
   assert.equal(hfClaudeCode.action, 'handoff_create');
   assert.equal(hfClaudeCode.to_agent, 'claude');
@@ -418,6 +424,18 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   assert.match(b, /cloud_circle_propose_compute/);
   assert.match(b, /Recent Workspace Chat/);
   assert.match(b, /check handoff #3/);
+  assert.match(b, /https:\/\/devnet\.octrascan\.io\/tx\.html\?hash=/);
+
+  const pbMain = buildAgentsPlaybook({ cloudName: 'prod', networkId: 'mainnet', circleId: generateWallet().address });
+  assert.match(pbMain, /https:\/\/octrascan\.io\/tx\.html\?hash=/);
+  assert.ok(Buffer.byteLength(pbMain, 'utf8') < 14000);
+  const bWithPb = buildCloudBriefing({
+    circleId: generateWallet().address,
+    agentId: 'claude',
+    contexts: [{ cid: 1, rev: 1, slot: AGENTS_PLAYBOOK_SLOT, title: 'AGENTS.md', body: 'CUSTOM PLAYBOOK' }]
+  });
+  assert.match(bWithPb, /CUSTOM PLAYBOOK/);
+  assert.doesNotMatch(bWithPb, /## 1\. Workspace & Network/);
 
   const depScoped = JSON.parse(deployPayloadJson('AAAA'));
   assert.equal(depScoped.privacy_class, 'scoped');

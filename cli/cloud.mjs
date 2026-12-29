@@ -14,6 +14,7 @@ import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
 import { executeIntent, signatureReview, tryParseIntent } from '../lib/intents.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
+import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
 import { Rpc } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
@@ -604,6 +605,40 @@ async function main() {
     const res = await callOp('withdraw', { to, amount: amt, isRaw }, (c) => c.withdrawOct(to, amt, isRaw));
     printOut(res, true);
     return;
+  }
+
+  if (cmd === 'playbook') {
+    const sub = pos[1] || 'show';
+    const { cfg, network, rpcUrl, circleId, handle } = resolveTarget(opts);
+    const body = buildAgentsPlaybook({
+      cloudName: cfg.cloud_name || 'my octra workspace',
+      networkId: network,
+      rpcUrl,
+      circleId,
+      handle: handle || 'owner',
+      owner: cfg.owner || '',
+      privacyClass: cfg.privacy_class || 'scoped'
+    });
+    if (sub === 'show' || sub === 'print') {
+      if (opts.json) printOut({ slot: AGENTS_PLAYBOOK_SLOT, body }, true);
+      else console.log(body);
+      return;
+    }
+    if (sub === 'sync' || sub === 'install' || sub === 'init') {
+      const params = {
+        slot: AGENTS_PLAYBOOK_SLOT,
+        title: 'AGENTS.md workspace playbook',
+        summary: 'shared octra, circle, explorer, handoff, approval, and terminal chat guide for all agents',
+        body,
+        tags: ['agents', 'playbook', 'pinned'],
+        agent: opts.agent || handle || 'owner',
+        pin: true
+      };
+      const res = await callOp('ctx_put', params, (c) => c.putContext(params));
+      printOut(res, true);
+      return;
+    }
+    throw new Error(`unknown playbook subcommand: ${sub} (use show or sync)`);
   }
 
   if (cmd === 'ctx') {

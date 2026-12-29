@@ -32,6 +32,7 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `@codex <prompt>` | Send a single prompt to Codex with shared Circle context |
 | `/agent` | Choose a default agent (including `onchain` for Resource Compute) |
 | `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
+| `/playbook` | View or sync the pinned `agents.md` playbook shared with every agent |
 | Up/down, Enter | Select an item, `+ add wallet` / `+ new ...`, and open actions |
 | Option+Left/Right, Option+Backspace | Move or delete by word in any prompt or text field |
 | Mouse wheel / trackpad / Page Up-Down | Scroll persistent home chat, item details, and review dialogs |

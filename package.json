@@ -1,0 +1,44 @@
+{
+  "name": "octracloud",
+  "version": "0.2.0",
+  "description": "Zero-dependency private, password-protected onchain agent cloud on Octra for encrypted contexts, handoffs, secrets, and external wallets across claude, codex, kimi, and agy.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/octralex/octra-cloud.git"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "octracloud": "./cli/cloud.mjs",
+    "octra-cloud": "./cli/cloud.mjs"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "VERSION",
+    "cli/",
+    "dist/agent-cloud.wasm",
+    "lib/",
+    "skills/"
+  ],
+  "keywords": [
+    "octra",
+    "ai-agents",
+    "mcp",
+    "claude",
+    "codex",
+    "kimi",
+    "agy",
+    "encrypted",
+    "wasm",
+    "handoff",
+    "secrets"
+  ],
+  "scripts": {
+    "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs",
+    "build:wasm": "./program/build.sh"
+  }
+}

@@ -212,9 +212,10 @@ test('manifest exposes all methods and wasm binary is compact', () => {
   for (const req of [
     'get_meta', 'get_epoch_keys', 'get_vault', 'get_member', 'get_members',
     'get_context', 'get_contexts', 'get_handoff', 'get_handoffs', 'get_handoff_notes', 'get_blob',
+    'get_secret', 'get_secrets',
     'init', 'register_vault', 'set_member', 'set_profile', 'set_member_keys',
     'update_pw_wraps', 'rotate_key_epoch', 'put_context', 'create_handoff',
-    'claim_handoff', 'add_handoff_note', 'complete_handoff', 'put_blob',
+    'claim_handoff', 'add_handoff_note', 'complete_handoff', 'put_blob', 'put_secret',
     'set_read_only', 'spawn_next', 'seal_next', 'import_member'
   ]) {
     assert.ok(names.has(req), `missing method ${req}`);
@@ -230,7 +231,7 @@ test('init enforces E2E3, PW1 wrap, single-init, and vault registration', () => 
   assert.equal(h.update(OUTSIDER, 'init', [ct(1), SALT1, PW1]).code, 110);
 
   const meta = h.viewJson('get_meta');
-  assert.equal(meta.version, 'agent-cloud-wasm/1.0');
+  assert.equal(meta.version, 'octracloud-wasm/1.1');
   assert.equal(meta.initialized, true);
   assert.equal(meta.key_epoch, 1);
   assert.equal(meta.owner, OWNER);
@@ -364,4 +365,44 @@ test('key rotation, member revocation, password re-wrap, blobs, and rollover', (
   assert.equal(h.update(OWNER, 'spawn_next', [WASM_BYTES.toString('base64')]).value, CHILD);
   assert.equal(h.update(OWNER, 'seal_next', [CHILD]).value, CHILD);
   assert.equal(h.update(AGENT_A, 'put_context', [SLOT2, 0, 0, ct(2)]).code, 101);
+});
+
+test('secrets vault enforces E2E3, CAS, admin guards for wallets & agent-readable, and metadata-only listing', () => {
+  const h = new MockHost();
+  assert.equal(h.update(OWNER, 'init', [ct(1), SALT1, PW1]).code, 0);
+  assert.equal(h.update(OWNER, 'set_member', [AGENT_A, 1, 0, PK1, ct(1)]).code, 0);
+
+  const SEC1 = '1'.repeat(32);
+  const SEC2 = '2'.repeat(32);
+
+  assert.equal(h.update(OUTSIDER, 'put_secret', [SEC1, 0, 0, 0, 0, ct(1), ct(1)]).code, 104);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 0, 0, 0, 0, 'plain-meta', ct(1)]).code, 133);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 0, 0, 0, 0, ct(1), 'plain-secret']).code, 133);
+  assert.equal(h.update(AGENT_A, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1), ct(1)]).code, 190);
+  assert.equal(h.update(AGENT_A, 'put_secret', [SEC1, 0, 0, 2, 0, ct(1), ct(1)]).code, 190);
+
+  const s1 = h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1, 'M'), ct(1, 'V')]);
+  assert.equal(s1.code, 0);
+  assert.equal(s1.value, 1);
+
+  assert.equal(h.update(AGENT_A, 'put_secret', [SEC1, 1, 0, 0, 0, ct(1), ct(1)]).code, 190);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1), ct(1)]).code, 145);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 1, 2, 0, 0, ct(1, 'N'), ct(1, 'W')]).code, 0);
+
+  assert.equal(h.update(OWNER, 'put_secret', [SEC2, 0, 0, 2, 0, ct(1, 'P'), ct(1, 'Q')]).code, 0);
+
+  const listed = h.viewJson('get_secrets', [1, 20, 0, -1]);
+  assert.equal(listed.total, 2);
+  assert.equal(listed.secrets.length, 2);
+  assert.equal('secret_payload' in listed.secrets[0], false);
+  assert.equal(listed.secrets[0].meta_payload, ct(1, 'P'));
+
+  const walletsOnly = h.viewJson('get_secrets', [1, 20, 0, 2]);
+  assert.equal(walletsOnly.secrets.length, 1);
+  assert.equal(walletsOnly.secrets[0].sid, 1);
+
+  const full = h.viewJson('get_secret', [SEC1]);
+  assert.equal(full.rev, 2);
+  assert.equal(full.meta_payload, ct(1, 'N'));
+  assert.equal(full.secret_payload, ct(1, 'W'));
 });

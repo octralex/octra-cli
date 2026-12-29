@@ -1,0 +1,47 @@
+---
+name: octracloud
+description: Read and write encrypted shared contexts, cross-agent handoffs, scoped secrets metadata, and external wallet balances in octracloud.
+---
+
+# octracloud Skill
+
+Use this skill whenever the user asks to read, update, or hand off shared project memory across `claude`, `codex`, `kimi`, and `agy`, or inspect encrypted vault metadata and external chain wallet balances.
+
+All reads and writes go through the locally unlocked `0600` session socket (`OCTRA_CLOUD_SOCK`) so passwords and private keys never appear in prompts or command arguments.
+
+## Common Commands
+
+Check cloud status and active Circle:
+
+```bash
+node __CLOUD_CLI__ status
+```
+
+List, read, and update shared encrypted contexts (CAS-safe):
+
+```bash
+node __CLOUD_CLI__ ctx ls
+node __CLOUD_CLI__ ctx get <slot>
+node __CLOUD_CLI__ ctx put <slot> --agent kimi --title "<title>" --body "<markdown>"
+```
+
+Inspect, claim, checkpoint, create, or complete cross-agent handoffs:
+
+```bash
+node __CLOUD_CLI__ handoff ls --status open
+node __CLOUD_CLI__ handoff show <hid>
+node __CLOUD_CLI__ handoff claim <hid> --agent kimi --note "starting work"
+node __CLOUD_CLI__ handoff note <hid> --agent kimi --body "checkpoint update"
+node __CLOUD_CLI__ handoff done <hid> --agent kimi --summary "completed summary"
+node __CLOUD_CLI__ handoff new --from kimi --to claude --title "<title>" --summary "<summary>" --next "step 1|step 2" --ctx <slot>
+```
+
+Inspect encrypted secrets metadata and external chain wallet balances (never reveals owner-only private keys):
+
+```bash
+node __CLOUD_CLI__ secret ls
+node __CLOUD_CLI__ wallet ls
+node __CLOUD_CLI__ wallet balance <name>
+```
+
+Always identify yourself with `--agent kimi` (or `--from kimi`) so attribution stays clear across agent lanes.

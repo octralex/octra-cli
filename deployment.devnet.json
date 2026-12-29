@@ -4,9 +4,9 @@
   "rpc_url": "https://devnet.octrascan.io/rpc",
   "circle_id": "octA5LAwzKmEFA4PBDUfe2AWuTsttudY3syYUGpn2FDLU23",
   "owner_address": "oct26vfVwg8SWEjumZw2bzeapa1p1DXAKTzLQpxwB36rKYN",
-  "program_version": "agent-cloud-wasm/1.0",
-  "wasm_bytes": 19432,
-  "wasm_sha256": "086f045c7d93421d1b72e245ea8c6f96177b8eb297994c745269c0e3b8cb487e",
+  "program_version": "octracloud-wasm/1.1",
+  "wasm_bytes": 21297,
+  "wasm_sha256": "6a3ff257861fb12ad6fbed0989414a5b6f38c33f47d67684c748d5784a5a96a4",
   "key_epoch": 2,
   "txs": {
     "deploy": "dabfc294ceb25a17f249228fa21e004c74fe1ca787e62e9e12b9fb08fd58b615",
@@ -21,7 +21,15 @@
     "handoff1_done": "fca13eeaf72f77a0dab98d5bd80df152caf8aaaec336b18966c52d83ce083d75",
     "rotate_revoke_peer": "99b4f7f984a2887b602d333be491c189131986ca68caedf6c88069bcbc3d9b21",
     "ctx_ep2": "059d85d7f619ccd43e641123f796caeda2611751d11a35db6e9be9affd93a9aa",
-    "handoff2_create": "973bc955ca625b5ed24651439d2154ac98c2359f71d8e4ae959e153ea26cd8db"
+    "handoff2_create": "973bc955ca625b5ed24651439d2154ac98c2359f71d8e4ae959e153ea26cd8db",
+    "handoff2_claude_note": "e319fb264b5b914341a3961cd4a237024a6f69132010ca1c5ea94d503b01f699",
+    "upgrade_v1_1": "5ce39837417e2d6067636f4a5a23667d09a71896e3b494813b597fc520745c6d",
+    "secret_owner_only": "ca35afb7027a802dd01e7636ebf6daadea020d2477f180946e69d639733f6a15",
+    "secret_env_only": "c94b9c2342a458136e1aefe6460f05e1f6dede18d2ff2b832c70d2ebf37c92a3",
+    "secret_agent_readable": "081dff98ac6dc78282709d8a5befb4fbb022ecbadb05064816fc5fa668ae754a",
+    "wallet_solana": "ac621f77a8c877231d4b31dbd0c401fec2bdb30c1231e8ca98d7e611ee9f7ec9",
+    "wallet_evm_watch": "957607540128ae49e835d2e20331bb13d7024ab45773553b00948593bf946428",
+    "wallet_octra_watch": "387185d0c006ad63557633b0b00fc38b1724dfe8197dccc87c2b42ff746956dd"
   },
   "verified": {
     "roaming_password_unlock": true,
@@ -33,6 +41,11 @@
     "ecdh_member_unlock": true,
     "lease_lock_enforced": true,
     "revocation_and_epoch_rotation": true,
-    "dual_epoch_history_decrypt": true
+    "dual_epoch_history_decrypt": true,
+    "in_place_wasm_upgrade_v1_1": true,
+    "secrets_vault_hkdf_and_policies": true,
+    "external_wallets_and_live_balances": true,
+    "claude_mcp_owner_only_denied": true,
+    "npx_tarball_zero_dep_smoke": true
   }
 }

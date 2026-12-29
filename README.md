@@ -1,139 +1,112 @@
-# octra-agent-cloud
+# octracloud
 
-Minimalist, zero-dependency, private password-protected onchain agent cloud for sharing encrypted contexts and cross-agent handoffs across `claude`, `codex`, `kimi`, and `agy` from the terminal.
+Zero-dependency, private, password-protected onchain agent cloud for Octra (`devnet` and `mainnet`).
 
-All state lives inside a single Octra `wasm_v1` Circle (`agent-cloud-wasm/1.0`, `19.4 KB` `#![no_std]` Rust with zero crates). Every context slot, handoff, progress checkpoint, completion receipt, profile, and cloud title is encrypted client-side before touching the chain (`E2E3:<epoch>:` AES-256-GCM with AAD), and slot names are HMAC-blinded (`slot_tag`) so no project names, file paths, or agent identifiers appear onchain.
+Run `npx octracloud` from any laptop to bootstrap a dedicated encrypted Octra Circle that persists shared agent memory (contexts), cross-agent handoffs with epoch leases, policy-gated secrets, and external chain wallet vaults across `claude`, `codex`, `kimi`, and `agy`.
 
 ## Live Devnet Deployment
 
 - Network: `octra-devnet-9871-cluster` (`https://devnet.octrascan.io/rpc`)
 - Circle ID: `octA5LAwzKmEFA4PBDUfe2AWuTsttudY3syYUGpn2FDLU23`
-- Program: `agent-cloud-wasm/1.0` (`dist/agent-cloud.wasm`, `19,432` bytes, SHA-256 `086f045c7d93421d1b72e245ea8c6f96177b8eb297994c745269c0e3b8cb487e`)
-- Full public deployment receipt: `deployment.devnet.json`
+- Program: `octracloud-wasm/1.1` (`dist/agent-cloud.wasm`, `21,297` bytes `#![no_std]` Rust with 0 crates, `wasm-opt -Oz`, SHA-256 `6a3ff257861fb12ad6fbed0989414a5b6f38c33f47d67684c748d5784a5a96a4`)
+- Public receipt: `deployment.devnet.json`
 
-## Architecture
-
-```
-program/    #![no_std] Rust wasm_v1 contract (0 crates, 19.4 KB optimized)
-dist/       Compiled and wasm-opt -Oz optimized agent-cloud.wasm
-lib/
-  crypto.mjs   Ed25519 wallets, V2 password vaults, PW1 & W1 ECDH wraps, E2E3 AEAD, HMAC slot tags
-  rpc.mjs      Zero-dep Octra JSON-RPC client, historical + OCE1 signing, dynamic OU scaling
-  client.mjs   High-level encrypted Context CRUD (CAS + chunked blobs), Handoffs, leases, rotation, rollover
-  session.mjs  Local 0600 UNIX socket unlock daemon (keys stay in RAM only, idle auto-lock TTL)
-  mcp.mjs      Zero-dep JSON-RPC 2.0 MCP stdio server (10 cloud_* tools)
-  agents.mjs   Subscription detection, login, MCP/skill wiring, and context-injected launchers for claude/codex/kimi/agy
-  tui.mjs      Zero-dep interactive terminal dashboard, masked password prompt, and REPL
-cli/
-  cloud.mjs    Main executable (octra-cloud)
-skills/
-  octra-cloud/SKILL.md   Kimi CLI skill for encrypted cloud operations
-scripts/
-  test-wasm.mjs               WASM contract unit tests (node:test)
-  test-core.mjs               Crypto, session socket, MCP, and agent connector tests
-  deploy-and-verify-devnet.mjs  Live devnet deployment & E2E verification harness
-```
-
-## Security Model
-
-1. **Password-protected roaming unlock (`V2:` + `PW1:`):** Your owner Ed25519 keypair is encrypted onchain in a `V2:` vault (`PBKDF2-SHA256` 600,000 iterations + AES-256-GCM). Workspace keys (`enc_key_epoch || slot_key`) are wrapped per epoch in `PW1:` entries. Entering `circle_id + password` from any terminal recovers signing and full history decryption without copying wallet files.
-2. **Strict onchain privacy enforcement:** The WASM contract is allowlist-gated and rejects any plaintext or stale-epoch payload (`err 133`/`134`) as well as unauthorized callers (`err 103`/`104`).
-3. **Per-member ECDH P-256 envelopes & revocation:** Team members or dedicated agent wallets can hold personal `W1:` ECDH P-256 envelopes without sharing the master password. `rotate-key --revoke <addr>` atomically revokes a wallet and increments `key_epoch`, locking revoked wallets out of both future writes and decryption.
-4. **Zero secrets in agent configs:** Connected MCP configs (`claude`, `codex`, `agy`) and Kimi skills contain no passwords or private keys. Running `octra-cloud unlock` keeps decrypted keys in RAM behind a `0600` local UNIX socket (`~/.octra-cloud/session.sock`) with idle auto-lock. Running `octra-cloud lock` immediately revokes agent access.
-5. **Concurrency safety:** Context writes support compare-and-swap (`expected_rev`, rejecting conflicts with `err 145`), and handoffs enforce epoch-based claim leases (`err 152` blocks active lease theft until expiry or release).
-
-## Quick Start
-
-### 1. Connect your 4 agent subscriptions
-
-Check installed CLIs and login status:
+## Install & Autonomous Onboarding
 
 ```bash
-octra-cloud subs
+npx octracloud
 ```
 
-Authenticate (if not already signed in) and wire `claude`, `codex`, `kimi`, and `agy`:
+Or install globally:
 
 ```bash
-octra-cloud connect all
+npm install -g octracloud
+octracloud
 ```
 
-To force a subscription login flow for a specific CLI (e.g. `claude auth login`, `codex login`, `kimi login`, `agy login`):
+On first run, `octracloud` walks through the full autonomous setup:
+
+1. Explains the onchain workflow and exact privacy guarantees (what is encrypted vs. what remains observable onchain).
+2. Lets you **Create a new private cloud** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.
+3. Generates a fresh Ed25519 Octra wallet (or imports an existing wallet JSON), displays exact funding instructions (including official Octra mainnet bridging and client docs), and auto-polls onchain balance until funding confirms. Unused OCT stays 100% yours and can be withdrawn anytime via `octracloud withdraw`.
+4. Deploys `octracloud-wasm/1.1`, initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
+5. Scans `claude`, `codex`, `kimi`, and `agy`, runs native login flows if needed, wires secret-free MCP (`octracloud`, 15 tools) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the interactive terminal cloud.
+
+## Security & Privacy Guarantees
+
+- **Strict onchain privacy:** The `wasm_v1` contract is allowlist-gated and rejects plaintext or stale-epoch writes (`err 133`/`134`) as well as unauthorized callers (`err 103`/`104`).
+- **Hidden metadata:** Context slot names, secret names, titles, agent names, and stored external wallet addresses are HMAC-blinded (`slot_tag` / `sec_tag`) and wrapped inside `E2E3:<key_epoch>:` AES-256-GCM AAD ciphertexts.
+- **Dedicated Secrets Vault & HKDF subkey:** Secret values and external wallet private keys are encrypted under a separate HKDF-derived subkey (`secret_key`) and never returned in list queries (`get_secrets`).
+- **Daemon-enforced agent secret policies:**
+  - `owner-only` (default, mandatory for `wallet` kind): CLI-only, strictly refused to MCP/agent calls.
+  - `env-only`: injected into subprocess environment in RAM via `octracloud exec --secret <name> -- <cmd...>` without writing `.env` files or exposing plaintext to LLMs.
+  - `agent-readable`: explicit opt-in for non-sensitive dev tokens.
+- **Zero secrets in agent configs:** Connected `claude`, `codex`, `kimi`, and `agy` configs contain no passwords or private keys. Unlocked keys stay strictly in RAM behind `~/.octra-cloud/session.sock` (`0600`) with idle auto-lock TTL. Running `octracloud lock` immediately blocks agent access.
+- **Roaming & revocation:** Unlock from any machine with `Circle ID + password` (`V2:` 600k-iter PBKDF2-SHA256 vault + `PW1:` epoch wraps). Rotate passwords with `octracloud passwd` and revoke members cryptographically with `octracloud rotate-key --revoke <oct...>`.
+- **Observable onchain metadata:** Your Octra address, tx epochs, ciphertext sizes, and record counts remain visible on the public ledger. Chain history is immutable, so use a strong unique password and keep only small operating OCT balances in your cloud wallet.
+
+## Everyday Terminal Commands
 
 ```bash
-octra-cloud connect claude --login
+# Open interactive terminal cloud (or run setup wizard on first launch)
+octracloud
+
+# Check or connect claude, codex, kimi, and agy subscriptions
+octracloud subs
+octracloud connect all
+
+# Unlock local 0600 RAM daemon so agents can use MCP tools seamlessly
+octracloud unlock --ttl 1800
+octracloud lock
+
+# Shared memory contexts (CAS-protected, auto-chunked blobs for large docs)
+octracloud ctx ls
+octracloud ctx put projects/app --title "App Architecture" --pin --body "..."
+octracloud ctx get projects/app
+
+# Cross-agent handoffs with epoch leases and checkpoints
+octracloud handoff ls --status open
+octracloud handoff new --from claude --to codex --priority high --ctx projects/app --title "Implement parser"
+octracloud handoff claim 1 --agent codex
+octracloud handoff note 1 --agent codex --body "Tests passing"
+octracloud handoff done 1 --agent codex --summary "Merged fix"
+
+# Encrypted Secrets Vault & RAM env injection
+octracloud secret set ops/api-key --policy owner-only
+octracloud secret set env/dev --kind env --policy env-only --file .env.local
+octracloud secret ls
+octracloud exec --secret env/dev -- npm run dev
+
+# Encrypted External Chain Wallets (octra, evm, base, arbitrum, solana, btc)
+octracloud wallet new treasury/sol --chain solana
+octracloud wallet add treasury/eth --chain evm --address 0x...
+octracloud wallet ls
+octracloud wallet balance treasury/eth
+
+# Launch any connected agent with decrypted contexts and handoffs injected
+octracloud run claude --handoff 2
+octracloud run codex --handoff 2
+octracloud run agy --ctx memory/charter
+octracloud run kimi --handoff 2
+
+# Operating wallet management & Circle maintenance
+octracloud balance
+octracloud withdraw <self_custody_oct_addr> --amount 10
+octracloud upgrade
+octracloud rollover
 ```
 
-### 2. Unlock or open the interactive terminal cloud
+## Networks
 
-Open the password-gated interactive terminal shell:
-
-```bash
-octra-cloud
-```
-
-Or unlock the background `0600` RAM session daemon (default 30 min idle TTL) so CLI commands and MCP tools inside `claude`, `codex`, `kimi`, and `agy` can read and write encrypted state:
-
-```bash
-octra-cloud unlock --ttl 1800
-```
-
-Lock immediately when done:
-
-```bash
-octra-cloud lock
-```
-
-### 3. Share contexts and handoffs across agents
-
-```bash
-# Push a shared encrypted context slot (CAS-protected)
-octra-cloud ctx put project/plan --title "Sprint Plan" --pin --body "Focus on devnet sync"
-
-# List and read decrypted contexts
-octra-cloud ctx ls
-octra-cloud ctx get project/plan
-
-# Create a handoff from Claude to Codex linked to that context
-octra-cloud handoff new --from claude --to codex --priority high \
-  --ctx project/plan --title "Implement parser bounds check" \
-  --summary "Add strict length checks and unit tests" \
-  --next "Inspect decoder|Add fuzz test|Update context slot"
-
-# Launch any connected agent with decrypted context + active handoff injected
-octra-cloud run codex --handoff 2
-octra-cloud run claude --handoff 2 --claim
-octra-cloud run agy --ctx workspace/overview
-octra-cloud run kimi --handoff 2
-```
-
-### 4. Roaming from another terminal or deploying your own Circle
-
-Join an existing private cloud on a new machine using only Circle ID + password:
-
-```bash
-octra-cloud join --circle octA5LAwzKmEFA4PBDUfe2AWuTsttudY3syYUGpn2FDLU23
-```
-
-Deploy a brand-new private devnet cloud with a funded wallet:
-
-```bash
-octra-cloud wallet-new --out ~/.octra-cloud/my.wallet.json
-octra-cloud deploy --wallet ~/.octra-cloud/my.wallet.json --name "My Private Agent Cloud" --handle owner
-```
-
-Rotate password or revoke a member:
-
-```bash
-octra-cloud passwd
-octra-cloud rotate-key --revoke <oct_member_addr>
-```
+- Devnet: `--devnet` (`https://devnet.octrascan.io/rpc`, chain `octra-devnet-9871-cluster`)
+- Mainnet: `--mainnet` (`https://octra.network/rpc`, chain `octra-mainnet`)
+- Custom RPC: `--rpc <url>`
 
 ## Building & Testing
 
 ```bash
 ./program/build.sh
-node --test scripts/test-wasm.mjs scripts/test-core.mjs
+npm test
 ```
 
 ## License

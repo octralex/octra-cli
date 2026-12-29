@@ -1,8 +1,8 @@
-# octracloud
+# octra
 
-Zero-dependency, private, password-protected onchain agent cloud for Octra (`devnet` and `mainnet`).
+Zero-dependency Octra CLI, JavaScript SDK, and private password-protected onchain agent workspace (`devnet` and `mainnet`).
 
-Run `npx octracloud` from any laptop to bootstrap a dedicated encrypted Octra Circle that persists shared agent memory (contexts), cross-agent handoffs with epoch leases, policy-gated secrets, and external chain wallet vaults across `claude`, `codex`, `kimi`, and `agy`.
+Run `npx octra` from any laptop to bootstrap a dedicated encrypted Octra Circle that persists shared agent memory (contexts), cross-agent handoffs with epoch leases, policy-gated secrets, and ETH/Solana/Octra wallet vaults across `claude`, `codex`, `kimi`, and `agy`, or install `octra` as a zero-dependency ESM SDK.
 
 ## Live Devnet Deployment
 
@@ -14,17 +14,26 @@ Run `npx octracloud` from any laptop to bootstrap a dedicated encrypted Octra Ci
 ## Install & Autonomous Onboarding
 
 ```bash
-npx octracloud
+npx octra@latest
 ```
 
-Or install globally:
+Or install globally (exposes `octra` and `octracloud`):
 
 ```bash
-npm install -g octracloud
-octracloud
+npm install -g octra
+octra
 ```
 
-On first run, `octracloud` walks through the full autonomous setup:
+Or use as a zero-dependency JavaScript SDK:
+
+```js
+import { Rpc, Signer, AgentCloudClient, generateWallet, NETWORKS } from 'octra';
+
+const rpc = new Rpc(NETWORKS.devnet.rpc_url);
+const status = await rpc.call('octra_status', []);
+```
+
+On first run, `octra` walks through the full autonomous setup:
 
 1. Explains the onchain workflow and exact privacy guarantees (what is encrypted vs. what remains observable onchain).
 2. Lets you **Create a new private cloud** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.

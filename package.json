@@ -1,9 +1,19 @@
 {
-  "name": "octracloud",
-  "version": "0.3.1",
-  "description": "Zero-dependency private, password-protected onchain agent cloud on Octra for encrypted contexts, handoffs, secrets, and external wallets across claude, codex, kimi, and agy.",
+  "name": "octra",
+  "version": "0.3.2",
+  "description": "Zero-dependency Octra CLI, JS SDK, and encrypted onchain agent workspace (Circles, shared memory, handoffs, Secrets Vault, and ETH/Solana wallets across claude, codex, kimi, and agy).",
   "type": "module",
   "license": "MIT",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./rpc": "./lib/rpc.mjs",
+    "./crypto": "./lib/crypto.mjs",
+    "./networks": "./lib/networks.mjs",
+    "./wallets": "./lib/wallets.mjs",
+    "./chains": "./lib/chains.mjs",
+    "./client": "./lib/client.mjs"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/octralex/octra-cloud.git"
@@ -12,6 +22,7 @@
     "node": ">=20.0.0"
   },
   "bin": {
+    "octra": "./cli/cloud.mjs",
     "octracloud": "./cli/cloud.mjs",
     "octra-cloud": "./cli/cloud.mjs"
   },
@@ -19,6 +30,7 @@
     "LICENSE",
     "README.md",
     "VERSION",
+    "index.mjs",
     "cli/",
     "dist/agent-cloud.wasm",
     "lib/",
@@ -26,6 +38,8 @@
   ],
   "keywords": [
     "octra",
+    "sdk",
+    "cli",
     "ai-agents",
     "mcp",
     "claude",
@@ -35,7 +49,9 @@
     "encrypted",
     "wasm",
     "handoff",
-    "secrets"
+    "secrets",
+    "solana",
+    "ethereum"
   ],
   "scripts": {
     "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs scripts/test-e2e-offline.mjs",

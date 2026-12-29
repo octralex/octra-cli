@@ -139,19 +139,25 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK)
 }
 
 function showHelp() {
-  console.log(`octracloud: private, password-protected onchain agent cloud (Octra devnet & mainnet)
+  console.log(`octra: zero-dependency Octra CLI, SDK, and private onchain agent workspace (aliases: octra, octracloud)
 
 getting started:
-  octracloud                                          Run first-time setup wizard, or open terminal cloud
-  octracloud init [--devnet | --mainnet]              Interactive onboarding: wallet, funding, deploy, agent setup
-  octracloud privacy                                  Explain onchain workflow and encryption guarantees
-  octracloud deploy --wallet <json> [--devnet|--mainnet] [--name "..."] [--handle owner]
-  octracloud join --circle <oct...> [--devnet|--mainnet] [--handle owner]
-  octracloud unlock [--ttl 1800]                      Unlock into in-memory 0600 UNIX-socket daemon
-  octracloud lock                                     Immediately lock daemon and wipe RAM keys
-  octracloud status [--json]                          Show circle state, key epoch, balance, and subs
-  octracloud balance                                  Check operating Octra wallet balance
-  octracloud withdraw <oct...> --amount <oct>         Withdraw OCT back to a self-custody wallet
+  octra                                               Run first-time setup wizard, or open arrow-key terminal TUI
+  octra init [--devnet | --mainnet]                   Interactive onboarding: wallet, funding, deploy, agent setup
+  octra privacy                                       Explain onchain workflow and encryption guarantees
+  octra deploy --wallet <json> [--devnet|--mainnet] [--name "..."] [--handle owner]
+  octra join --circle <oct...> [--devnet|--mainnet] [--handle owner]
+  octra unlock [--ttl 1800]                           Unlock into in-memory 0600 UNIX-socket daemon
+  octra lock                                          Immediately lock daemon and wipe RAM keys
+  octra status [--json]                               Show circle state, key epoch, balance, and subs
+  octra balance                                       Check operating Octra wallet balance
+  octra withdraw <oct...> --amount <oct>              Withdraw OCT back to a self-custody wallet
+
+circles & cross-chain RPC:
+  octra circle info <circle_id> [--devnet|--mainnet|--rpc <url>]
+  octra circle view <circle_id> <method> [--params '[...]'] [--devnet|--mainnet|--rpc <url>]
+  octra circle call <circle_id> <method> [--params '[...]']
+  octra chain call --chain <id> --method <rpc> [--params '[...]'] [--wallet <name>]
 
 subscriptions (claude, codex, kimi, agy):
   octracloud subs [--json]                            Check auth & wiring for all 4 agent subscriptions
@@ -220,7 +226,7 @@ async function main() {
   }
   if (cmd === 'version' || opts.version || opts.v) {
     const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    console.log(`octracloud ${v}`);
+    console.log(`octra ${v}`);
     return;
   }
   if (cmd === 'privacy') {
@@ -832,6 +838,40 @@ async function main() {
       return;
     }
     throw new Error(`unknown wallet subcommand: ${sub}`);
+  }
+
+  if (cmd === 'circle') {
+    const sub = pos[1];
+    const targetCircle = pos[2] || opts.circle || '';
+    if (!CIRCLE_RE.test(targetCircle)) {
+      throw new Error('usage: octra circle <info|view|call> <circle_id> [method] [--params \'[...]\']');
+    }
+    const { rpcUrl } = resolveTarget(opts);
+    if (sub === 'info') {
+      const rpc = new Rpc(rpcUrl);
+      const res = await rpc.call('octra_circle_info', [targetCircle]);
+      printOut(res?.result ?? res, true);
+      return;
+    }
+    if (sub === 'view') {
+      const method = pos[3] || opts.method;
+      if (!method) throw new Error('usage: octra circle view <circle_id> <method> [--params \'[...]\']');
+      const params = opts.params ? JSON.parse(opts.params) : [];
+      const rpc = new Rpc(rpcUrl);
+      const res = await rpc.viewJson(targetCircle, method, Array.isArray(params) ? params : [params]);
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'call') {
+      const method = pos[3] || opts.method;
+      if (!method) throw new Error('usage: octra circle call <circle_id> <method> [--params \'[...]\']');
+      const params = opts.params ? JSON.parse(opts.params) : [];
+      const client = await getUnlockedClient(opts);
+      const res = await client.signer.circleCall(targetCircle, method, Array.isArray(params) ? params : [params]);
+      printOut(res, true);
+      return;
+    }
+    throw new Error(`unknown circle subcommand: ${sub}`);
   }
 
   if (cmd === 'chain') {

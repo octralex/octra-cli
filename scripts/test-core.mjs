@@ -45,6 +45,7 @@ import {
   verifySecp256k1
 } from '../lib/chains.mjs';
 import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
+import * as sdk from '../index.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { parseMiniFlags } from '../lib/tui.mjs';
@@ -300,4 +301,8 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   });
   assert.match(b, /infra\/ops/);
   assert.match(b, /cloud_wallet_list/);
+
+  for (const sym of ['Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559', 'parseSolanaSecret', 'importExternalWallet', 'NETWORKS']) {
+    assert.ok(sdk[sym], `missing SDK export ${sym}`);
+  }
 });

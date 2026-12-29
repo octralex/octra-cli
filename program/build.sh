@@ -15,8 +15,12 @@ if command -v wasm-opt >/dev/null 2>&1; then
   wasm-opt --version
   wasm-opt -Oz --converge --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
     --strip-debug --strip-producers --strip-dwarf "$RAW" -o "$OUT"
-else
+elif [ "${ALLOW_UNOPT:-0}" = "1" ]; then
+  echo "warning: wasm-opt not found, copying unoptimized binary (ALLOW_UNOPT=1)" >&2
   cp "$RAW" "$OUT"
+else
+  echo "error: wasm-opt (binaryen) is required for release builds; install binaryen or set ALLOW_UNOPT=1 for local dev" >&2
+  exit 1
 fi
 
 BYTES=$(wc -c < "$OUT" | tr -d ' ')

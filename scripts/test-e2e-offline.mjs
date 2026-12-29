@@ -1,0 +1,311 @@
+#!/usr/bin/env node
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { buildCloudBriefing } from '../lib/agents.mjs';
+import { AgentCloudClient, splitUtf8ByByteBudget } from '../lib/client.mjs';
+import { encryptE2E3, generateEpochBundle, generatePassphrase, generateWallet, recordAad, sha256Hex } from '../lib/crypto.mjs';
+import { resolveNetwork } from '../lib/networks.mjs';
+import { Rpc, Signer } from '../lib/rpc.mjs';
+import { loadLocalConfig } from '../lib/session.mjs';
+import { runSetupWizard } from '../lib/wizard.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WASM_BYTES = fs.readFileSync(path.join(ROOT, 'dist', 'agent-cloud.wasm'));
+const WASM_MOD = new WebAssembly.Module(WASM_BYTES);
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+function mkAddr(seed) {
+  let n = BigInt(seed) + 1n;
+  let out = '';
+  for (let i = 0; i < 44; i++) {
+    out += B58[Number((n * 31n + BigInt(i * 17 + 7)) % 58n)];
+    n = (n * 1103515245n + 12345n) & 0xffffffffffffffffn;
+  }
+  return 'oct' + out;
+}
+
+const OWNER = mkAddr(1);
+const CHILD = mkAddr(999);
+const SALT1 = '0123456789abcdef0123456789abcdef';
+const PW1 = 'PW1:' + 'A'.repeat(64);
+const ct = (ep, ch = 'X') => `E2E3:${ep}:` + ch.repeat(48);
+
+function encodeReq(method, params = []) {
+  const mBuf = Buffer.from(method, 'utf8');
+  const parts = [Buffer.from('OCWR1'), Buffer.alloc(2), mBuf, Buffer.alloc(2)];
+  parts[1].writeUInt16BE(mBuf.length, 0);
+  parts[3].writeUInt16BE(params.length, 0);
+  for (const p of params) {
+    if (p === null || p === undefined) parts.push(Buffer.from([0, 0, 0, 0, 0]));
+    else if (typeof p === 'boolean') parts.push(Buffer.from([p ? 2 : 1, 0, 0, 0, 0]));
+    else if (typeof p === 'number' || typeof p === 'bigint') {
+      const b = Buffer.from(String(p), 'utf8');
+      const h = Buffer.alloc(5); h[0] = 3; h.writeUInt32BE(b.length, 1);
+      parts.push(h, b);
+    } else {
+      const b = Buffer.from(String(p), 'utf8');
+      const h = Buffer.alloc(5); h[0] = 4; h.writeUInt32BE(b.length, 1);
+      parts.push(h, b);
+    }
+  }
+  return Buffer.concat(parts);
+}
+
+function encodeRes(tag, payload = Buffer.alloc(0)) {
+  const b = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
+  const h = Buffer.alloc(10);
+  h.write('OCWS1', 0); h[5] = tag; h.writeUInt32BE(b.length, 6);
+  return Buffer.concat([h, b]);
+}
+
+function decodeRes(buf) {
+  if (buf.length < 10 || buf.subarray(0, 5).toString() !== 'OCWS1') return null;
+  const tag = buf[5];
+  const len = buf.readUInt32BE(6);
+  const body = buf.subarray(10, 10 + len);
+  if (tag === 0) return null;
+  if (tag === 1) return false;
+  if (tag === 2) return true;
+  if (tag === 3) return Number(body.toString('utf8'));
+  return body.toString('utf8');
+}
+
+function decodeReq(buf) {
+  const mlen = buf.readUInt16BE(5);
+  let off = 7;
+  const method = buf.subarray(off, off + mlen).toString('utf8');
+  off += mlen;
+  const pcnt = buf.readUInt16BE(off);
+  off += 2;
+  const params = [];
+  for (let i = 0; i < pcnt; i++) {
+    const tag = buf[off];
+    const len = buf.readUInt32BE(off + 1);
+    off += 5;
+    params.push({ tag, val: buf.subarray(off, off + len).toString('utf8') });
+    off += len;
+  }
+  return { method, params };
+}
+
+class MockHost {
+  constructor() {
+    this.kv = new Map();
+    this.epoch = 1000;
+    this.spawnReturn = CHILD;
+  }
+
+  run(isView, caller, method, params = []) {
+    const kvSnap = new Map(this.kv);
+    let resp = Buffer.alloc(0);
+    let mem;
+    const self = this;
+    const readBuf = (p, l) => Buffer.from(new Uint8Array(mem.buffer, p, l));
+    const writeBuf = (p, buf) => new Uint8Array(mem.buffer, p, buf.length).set(buf);
+    const inst = new WebAssembly.Instance(WASM_MOD, {
+      octra: {
+        host_response_reset() { resp = Buffer.alloc(0); return 0; },
+        host_response_write(p, l) { resp = Buffer.concat([resp, readBuf(p, l)]); return 0; },
+        host_response_finish() { return 0; },
+        host_kv_get_len(kp, kl) { const v = self.kv.get(readBuf(kp, kl).toString('latin1')); return v ? v.length : -1; },
+        host_kv_get(kp, kl, op, oc) { const v = self.kv.get(readBuf(kp, kl).toString('latin1')); if (!v || v.length > oc) return -1; writeBuf(op, v); return v.length; },
+        host_kv_put(kp, kl, vp, vl) { if (isView) return -1; self.kv.set(readBuf(kp, kl).toString('latin1'), Buffer.from(readBuf(vp, vl))); return 0; },
+        host_kv_del(kp, kl) { if (isView) return -1; self.kv.delete(readBuf(kp, kl).toString('latin1')); return 0; },
+        host_epoch() { return BigInt(self.epoch); },
+        host_caller_len() { return Buffer.byteLength(caller, 'utf8'); },
+        host_caller_read(op, oc) { const b = Buffer.from(caller, 'utf8'); if (b.length > oc) return -1; writeBuf(op, b); return b.length; },
+        host_emit_event() { return 0; },
+        host_circle_invoke(rp, rl, op, oc) {
+          const req = decodeReq(readBuf(rp, rl));
+          if (req.method === 'circle_spawn') {
+            JSON.parse(req.params[0].val);
+            const out = encodeRes(4, self.spawnReturn);
+            if (out.length > oc) return -1;
+            writeBuf(op, out);
+            return out.length;
+          }
+          return -1;
+        }
+      }
+    });
+    mem = inst.exports.memory;
+    const req = encodeReq(method, params);
+    const ptr = inst.exports.octra_alloc(req.length);
+    writeBuf(ptr, req);
+    const code = isView ? inst.exports.octra_query(ptr, req.length) : inst.exports.octra_update(ptr, req.length);
+    if (code !== 0) this.kv = kvSnap;
+    return { code, value: decodeRes(resp) };
+  }
+
+  update(caller, method, params = []) { return this.run(false, caller, method, params); }
+  viewJson(method, params = []) {
+    const r = this.run(true, '', method, params);
+    assert.equal(r.code, 0, `${method} failed with ${r.code}`);
+    return JSON.parse(r.value);
+  }
+}
+
+function offlineCloud() {
+  const host = new MockHost();
+  assert.equal(host.update(OWNER, 'init', [ct(1), SALT1, PW1]).code, 0);
+  const bundle = generateEpochBundle();
+  const client = new AgentCloudClient({
+    rpcUrl: 'https://offline.invalid', circleId: CHILD, signer: null,
+    keyEpoch: 1, keysByEpoch: new Map([[1, bundle.encKey]]), slotKey: bundle.slotKey
+  });
+  client.rpc = { viewJson: async (_, method, args) => host.viewJson(method, args) };
+  client.signer = {
+    address: OWNER,
+    async circleCall(_, method, args) {
+      const r = host.update(OWNER, method, args);
+      return { ok: r.code === 0, receipt_return: r.value, epoch: host.epoch, receipt_error: `WASM ${r.code}` };
+    }
+  };
+  return { client, host, bundle };
+}
+
+test('UTF-8 boundary chunking preserves emoji, CJK, and rejects corrupted digest on read', async () => {
+  const chunks = splitUtf8ByByteBudget('x'.repeat(29999) + '🌍' + 'end', 30000);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].length, 29999);
+  assert.equal(chunks[1], '🌍end');
+
+  const { client, bundle } = offlineCloud();
+  for (const body of ['x'.repeat(29999) + '🌍' + 'end', '文'.repeat(15000)]) {
+    await client.putContext({ slot: 'doc/multi', body, expectedRev: -1 });
+    const got = await client.getContext('doc/multi');
+    assert.equal(got.body, body);
+    assert.equal(got.sha256, sha256Hex(body));
+  }
+
+  const realView = client.rpc.viewJson;
+  client.rpc.viewJson = async (cid, method, args) => {
+    if (method === 'get_blob') {
+      const orig = await realView(cid, method, args);
+      return { ...orig, payload: encryptE2E3(bundle.encKey, 1, 'tampered-body', recordAad(CHILD, 1, 'blob')) };
+    }
+    return realView(cid, method, args);
+  };
+  await assert.rejects(() => client.getContext('doc/multi'), /context integrity error/);
+});
+
+test('handoff timeline pagination, recipient filtering, large-page cursor coverage, numeric slots, and briefing result', async () => {
+  const { client } = offlineCloud();
+  const { hid } = await client.createHandoff({ title: 'Target', toAgent: 'agy' });
+  for (let i = 1; i <= 51; i++) {
+    await client.addHandoffNote(hid, { body: `note-${i}` });
+  }
+  const full = await client.getHandoff(hid, true);
+  assert.equal(full.timeline.length, 51);
+  assert.equal(full.timeline[50].body, 'note-51');
+
+  for (let i = 0; i < 20; i++) {
+    await client.createHandoff({ title: `Other ${i}`, toAgent: 'claude' });
+  }
+  const inbox = await client.listHandoffs({ status: 'open', toAgent: 'agy', limit: 10 });
+  assert.deepEqual(inbox.handoffs.map((h) => h.hid), [hid]);
+
+  const { client: c2 } = offlineCloud();
+  for (let i = 0; i < 6; i++) {
+    await c2.createHandoff({ title: `Big ${i}`, body: 'x'.repeat(5000), toAgent: 'agy' });
+  }
+  const p1 = await c2.listHandoffs({ status: 'open', page: 1, limit: 5 });
+  const p2 = await c2.listHandoffs({ status: 'open', page: 2, limit: 5 });
+  assert.deepEqual([...p1.handoffs, ...p2.handoffs].map((h) => h.hid), [6, 5, 4, 3, 2, 1]);
+
+  await c2.putContext({ slot: 'projects/alpha', body: 'first' });
+  const numSlot = await c2.putContext({ slot: '1', body: 'numeric' });
+  assert.equal((await c2.getContext(numSlot.cid)).body, 'numeric');
+  assert.equal((await c2.getContext('1')).slot, '1');
+
+  await c2.updateHandoffStatus(1, 'done', { summary: 'Passed build 99' });
+  const doneH = await c2.getHandoff(1, true);
+  const brief = buildCloudBriefing({ circleId: CHILD, agentId: 'agy', handoff: doneH });
+  assert.ok(brief.includes('Passed build 99'));
+});
+
+test('rollover migrates 52 members, vaults, active contexts, handoffs, and secrets with parity verification', async (t) => {
+  const parentId = mkAddr(998);
+  const parent = new MockHost();
+  const child = new MockHost();
+  const circles = new Map([[parentId, parent], [CHILD, child]]);
+  const wasmPath = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+  const rpcUrl = 'https://offline.invalid';
+
+  t.mock.method(Rpc.prototype, 'call', async () => { throw new Error('unexpected external call'); });
+  t.mock.method(Rpc.prototype, 'viewJson', async (id, method, args) => circles.get(id).viewJson(method, args));
+  t.mock.method(Signer.prototype, 'deployWasmCircle', async () => ({ ok: true, circle_id: parentId }));
+  t.mock.method(Signer.prototype, 'circleCall', async function (id, method, args) {
+    const r = circles.get(id).update(this.address, method, args);
+    return { ok: r.code === 0, receipt_return: r.value, receipt_error: `WASM ${r.code}` };
+  });
+
+  const password = generatePassphrase();
+  const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath });
+  for (let i = 0; i < 51; i++) await client.addMember({ addr: mkAddr(101 + i) });
+  await client.putContext({ slot: 'review/rollover', body: 'Carry forward' });
+  await client.putSecret({ name: 'ops/key', policy: 'owner-only', value: 'sec-val-123' });
+  const { hid } = await client.createHandoff({ title: 'Active task', toAgent: 'agy' });
+  await client.addHandoffNote(hid, { body: 'checkpoint before rollover' });
+
+  const receipt = await client.rollover(wasmPath);
+  assert.equal(receipt.prev_circle, parentId);
+  assert.equal(receipt.next_circle, CHILD);
+  assert.equal(receipt.migrated_members, 52);
+  assert.equal(receipt.migrated_contexts, 1);
+  assert.equal(receipt.migrated_handoffs, 1);
+  assert.equal(receipt.migrated_secrets, 1);
+
+  const reopened = await AgentCloudClient.unlock({ rpcUrl, circleId: parentId, handle: 'owner', password });
+  assert.equal(reopened.circleId, CHILD);
+  assert.equal((await reopened.listAllMembers()).members.length, 52);
+  assert.equal((await reopened.getContext('review/rollover')).body, 'Carry forward');
+  assert.equal((await reopened.getSecret('ops/key', { callerRole: 'owner' })).value, 'sec-val-123');
+  const migratedH = await reopened.getHandoff(1, true);
+  assert.equal(migratedH.title, 'Active task');
+  assert.equal(migratedH.timeline[0].body, 'checkpoint before rollover');
+});
+
+test('custom RPC preserves explicit mainnet label and wizard persists Circle ID before starter writes', async (t) => {
+  const net = resolveNetwork({ network: 'mainnet', rpcUrl: 'https://rpc.example.invalid' });
+  assert.equal(net.id, 'mainnet');
+  assert.ok(!net.label.includes('Devnet'));
+  assert.equal(net.rpc_url, 'https://rpc.example.invalid');
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-wiz-'));
+  try {
+    const cfgPath = path.join(tmpHome, 'config.json');
+    t.mock.method(readline, 'createInterface', () => ({ close() {}, question(_, cb) { cb(''); } }));
+    t.mock.method(console, 'log', () => {});
+    t.mock.method(Rpc.prototype, 'call', async () => ({ result: { balance_raw: '3000000' } }));
+    t.mock.method(AgentCloudClient, 'deployNew', async () => ({
+      circle_id: CHILD,
+      client: {
+        async putContext({ slot }) {
+          if (slot === 'memory/decisions') throw new Error('second write boom');
+        }
+      }
+    }));
+    const saved = [];
+    const origWrite = fs.writeFileSync;
+    t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
+      if (String(file).endsWith('config.json')) {
+        saved.push(JSON.parse(String(data)));
+        return origWrite(cfgPath, data, ...rest);
+      }
+      if (String(file).endsWith('.wallet.json')) return;
+      return origWrite(file, data, ...rest);
+    });
+    await assert.rejects(runSetupWizard({ presetNetwork: 'devnet' }), /second write boom/);
+    assert.ok(saved.some((c) => c.circle_id === CHILD && c.setup_complete === false));
+    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).circle_id, CHILD);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+    assert.ok(typeof loadLocalConfig === 'function');
+  }
+});

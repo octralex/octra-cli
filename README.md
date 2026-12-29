@@ -8,7 +8,7 @@ Run `npx octracloud` from any laptop to bootstrap a dedicated encrypted Octra Ci
 
 - Network: `octra-devnet-9871-cluster` (`https://devnet.octrascan.io/rpc`)
 - Circle ID: `octA5LAwzKmEFA4PBDUfe2AWuTsttudY3syYUGpn2FDLU23`
-- Program: `octracloud-wasm/1.1` (`dist/agent-cloud.wasm`, `21,297` bytes `#![no_std]` Rust with 0 crates, `wasm-opt -Oz`, SHA-256 `6a3ff257861fb12ad6fbed0989414a5b6f38c33f47d67684c748d5784a5a96a4`)
+- Program: `octracloud-wasm/1.2` (`dist/agent-cloud.wasm`, `21,512` bytes `#![no_std]` Rust with 0 crates, `wasm-opt -Oz`, SHA-256 `2fcc1477423ab30884c7dd707f6b7e57f524a81d23f435ca5ad97702315c7469`)
 - Public receipt: `deployment.devnet.json`
 
 ## Install & Autonomous Onboarding
@@ -102,7 +102,11 @@ octracloud rollover
 - Mainnet: `--mainnet` (`https://octra.network/rpc`, chain `octra-mainnet`)
 - Custom RPC: `--rpc <url>`
 
+- **Linked-circle rollover continuity:** `octracloud rollover` paginates the full member roster, migrates all members/vaults/wraps, active non-archived contexts, active secrets/wallets, and open/claimed handoffs with checkpoints onto the new child shard, verifies child membership parity and owner vault decryption before sealing the parent, and keeps completed/archived history sealed on the parent shard.
+
 ## Building & Testing
+
+Release builds require Rust `wasm32-unknown-unknown` and Binaryen `wasm-opt` (`brew install binaryen` or `apt install binaryen`). Set `ALLOW_UNOPT=1` only for unoptimized local development builds.
 
 ```bash
 ./program/build.sh

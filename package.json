@@ -1,6 +1,6 @@
 {
   "name": "octracloud",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Zero-dependency private, password-protected onchain agent cloud on Octra for encrypted contexts, handoffs, secrets, and external wallets across claude, codex, kimi, and agy.",
   "type": "module",
   "license": "MIT",
@@ -38,7 +38,7 @@
     "secrets"
   ],
   "scripts": {
-    "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs",
+    "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs scripts/test-e2e-offline.mjs",
     "build:wasm": "./program/build.sh"
   }
 }

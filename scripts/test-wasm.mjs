@@ -231,7 +231,7 @@ test('init enforces E2E3, PW1 wrap, single-init, and vault registration', () => 
   assert.equal(h.update(OUTSIDER, 'init', [ct(1), SALT1, PW1]).code, 110);
 
   const meta = h.viewJson('get_meta');
-  assert.equal(meta.version, 'octracloud-wasm/1.1');
+  assert.equal(meta.version, 'octracloud-wasm/1.2');
   assert.equal(meta.initialized, true);
   assert.equal(meta.key_epoch, 1);
   assert.equal(meta.owner, OWNER);

@@ -1698,7 +1698,7 @@ fn handle_query() {
     match find_z(Q_METHODS, unsafe { REQ_METH }) {
         0 => {
             w_jopen();
-            w_js(c"version".as_ptr(), c_sl(c"octracloud-wasm/1.1".as_ptr()));
+            w_js(c"version".as_ptr(), c_sl(c"octracloud-wasm/1.2".as_ptr()));
             w_jb(c"initialized".as_ptr(), m.initialized);
             w_jb(c"archived".as_ptr(), m.archived);
             w_jb(c"read_only".as_ptr(), m.read_only);
@@ -1840,33 +1840,42 @@ fn handle_query() {
         }
 
         6 => {
-            let (page, limit, inc_arch, omit_pl) = (
+            let (page, limit, inc_arch, omit_pl, before_id) = (
                 p_opt_u32(0, 1).max(1),
                 p_opt_u32(1, 25).clamp(1, 50),
                 p_opt_u32(2, 0) != 0,
                 p_opt_u32(3, 0) != 0,
+                p_opt_u32(4, 0),
             );
             let total = m.ctx_count;
-            let start = (page - 1).saturating_mul(limit);
+            let start = if before_id > 0 { 0 } else { (page - 1).saturating_mul(limit) };
             w_jopen();
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_jk(c"contexts".as_ptr()); w_u8(b'[');
             let mut emitted: u32 = 0;
             let mut seen: u32 = 0;
             let mut truncated = false;
-            let mut cid = total;
-            while cid > 0 && emitted < limit {
+            let mut last_id: u32 = 0;
+            let mut has_more = false;
+            let mut cid = if before_id > 0 && before_id <= total { before_id - 1 } else if before_id > total { total } else { total };
+            while cid > 0 {
                 if load_ctx(cid) {
                     let c = ctx_mut();
                     let arch = (c.flags & 2) != 0;
                     if inc_arch || !arch {
                         if seen >= start {
+                            if emitted >= limit {
+                                has_more = true;
+                                break;
+                            }
                             if emitted > 0 && unsafe { W_LEN } >= 24576 {
                                 truncated = true;
+                                has_more = true;
                                 break;
                             }
                             if emitted > 0 { w_u8(b','); }
                             w_ctx_json(omit_pl);
+                            last_id = cid;
                             emitted += 1;
                         }
                         seen += 1;
@@ -1876,6 +1885,7 @@ fn handle_query() {
             }
             w_u8(b']');
             w_jb(c"truncated".as_ptr(), truncated);
+            w_j32(c"next_cursor".as_ptr(), if has_more && last_id > 1 { last_id } else { 0 });
             w_jclose();
         }
 
@@ -1886,13 +1896,14 @@ fn handle_query() {
         }
 
         8 => {
-            let (st_filter, page, limit) = (
+            let (st_filter, page, limit, before_id) = (
                 p_opt_i64(0, -1),
                 p_opt_u32(1, 1).max(1),
                 p_opt_u32(2, 25).clamp(1, 50),
+                p_opt_u32(3, 0),
             );
             let total = m.handoff_count;
-            let start = (page - 1).saturating_mul(limit);
+            let start = if before_id > 0 { 0 } else { (page - 1).saturating_mul(limit) };
             w_jopen();
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_ju(c"epoch".as_ptr(), ep);
@@ -1900,8 +1911,10 @@ fn handle_query() {
             let mut emitted: u32 = 0;
             let mut seen: u32 = 0;
             let mut truncated = false;
-            let mut hid = total;
-            while hid > 0 && emitted < limit {
+            let mut last_id: u32 = 0;
+            let mut has_more = false;
+            let mut hid = if before_id > 0 && before_id <= total { before_id - 1 } else { total };
+            while hid > 0 {
                 if load_handoff(hid) {
                     let h = hnd_mut();
                     let expired = h.status == 1 && h.lease_until <= ep;
@@ -1916,12 +1929,18 @@ fn handle_query() {
                     };
                     if matches {
                         if seen >= start {
+                            if emitted >= limit {
+                                has_more = true;
+                                break;
+                            }
                             if emitted > 0 && unsafe { W_LEN } >= 24576 {
                                 truncated = true;
+                                has_more = true;
                                 break;
                             }
                             if emitted > 0 { w_u8(b','); }
                             w_handoff_json(ep);
+                            last_id = hid;
                             emitted += 1;
                         }
                         seen += 1;
@@ -1931,6 +1950,7 @@ fn handle_query() {
             }
             w_u8(b']');
             w_jb(c"truncated".as_ptr(), truncated);
+            w_j32(c"next_cursor".as_ptr(), if has_more && last_id > 1 { last_id } else { 0 });
             w_jclose();
         }
 
@@ -2000,34 +2020,43 @@ fn handle_query() {
         }
 
         12 => {
-            let (page, limit, inc_arch, kind_f) = (
+            let (page, limit, inc_arch, kind_f, before_id) = (
                 p_opt_u32(0, 1).max(1),
                 p_opt_u32(1, 30).clamp(1, 50),
                 p_opt_u32(2, 0) != 0,
                 p_opt_i64(3, -1),
+                p_opt_u32(4, 0),
             );
             let total = m.secret_count;
-            let start = (page - 1).saturating_mul(limit);
+            let start = if before_id > 0 { 0 } else { (page - 1).saturating_mul(limit) };
             w_jopen();
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_jk(c"secrets".as_ptr()); w_u8(b'[');
             let mut emitted: u32 = 0;
             let mut seen: u32 = 0;
             let mut truncated = false;
-            let mut sid = total;
-            while sid > 0 && emitted < limit {
+            let mut last_id: u32 = 0;
+            let mut has_more = false;
+            let mut sid = if before_id > 0 && before_id <= total { before_id - 1 } else { total };
+            while sid > 0 {
                 if load_secret(sid) {
                     let s = sec_mut();
                     let arch = (s.flags & 1) != 0;
                     let kind_ok = kind_f < 0 || (s.kind as i64) == kind_f;
                     if kind_ok && (inc_arch || !arch) {
                         if seen >= start {
+                            if emitted >= limit {
+                                has_more = true;
+                                break;
+                            }
                             if emitted > 0 && unsafe { W_LEN } >= 24576 {
                                 truncated = true;
+                                has_more = true;
                                 break;
                             }
                             if emitted > 0 { w_u8(b','); }
                             w_secret_json(false);
+                            last_id = sid;
                             emitted += 1;
                         }
                         seen += 1;
@@ -2037,6 +2066,7 @@ fn handle_query() {
             }
             w_u8(b']');
             w_jb(c"truncated".as_ptr(), truncated);
+            w_j32(c"next_cursor".as_ptr(), if has_more && last_id > 1 { last_id } else { 0 });
             w_jclose();
         }
 

@@ -902,3 +902,108 @@ test('EVM and Solana wallets enforce create-only CAS, support import, read calls
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('built-in primary octra wallet and natural-language intents cover OCT transfers, Circle calls, named recipients, signing, handoffs, and memory', async () => {
+  const host = new MockHost();
+  const primaryW = generateWallet();
+  const bobW = generateWallet();
+  assert.equal(host.update(primaryW.address, 'init', [ct(1), SALT1, PW1]).code, 0);
+
+  const bundle = generateEpochBundle();
+  const transfers = [];
+  const client = new AgentCloudClient({
+    rpcUrl: 'https://devnet.offline.invalid/rpc',
+    circleId: CHILD,
+    signer: null,
+    keyEpoch: 1,
+    keysByEpoch: new Map([[1, bundle.encKey]]),
+    slotKey: bundle.slotKey,
+    handle: 'alex'
+  });
+  client.rpc = {
+    viewJson: async (_, method, args) => host.viewJson(method, args),
+    call: async (method, params) => {
+      if (method === 'octra_balance') {
+        const addr = params[0];
+        if (addr === primaryW.address) return { result: { balance: '10', balance_raw: '10000000' } };
+        return { result: { balance: '1.5', balance_raw: '1500000' } };
+      }
+      throw new Error(`unexpected rpc ${method}`);
+    }
+  };
+  client.signer = {
+    address: primaryW.address,
+    pubB64: primaryW.public_key,
+    privB64: primaryW.private_key,
+    async balance() { return { balance: '10', balance_raw: '10000000' }; },
+    async transferOct(to, raw) {
+      transfers.push({ to, raw });
+      return { ok: true, tx_hash: 'octtx_' + '1'.repeat(58), epoch: host.epoch };
+    },
+    async circleCall(_, method, args) {
+      const r = host.update(primaryW.address, method, args);
+      return { ok: r.code === 0, tx_hash: 'octcc_' + '2'.repeat(58), receipt_return: r.value, epoch: host.epoch, receipt_error: `WASM ${r.code}` };
+    }
+  };
+
+  await client.addWatchWallet({ name: 'bob', chain: 'octra-devnet', address: bobW.address, rpcUrl: client.rpcUrl });
+  const wl = await client.listWallets();
+  assert.equal(wl.primary_wallet.name, 'octra');
+  assert.equal(wl.primary_wallet.address, primaryW.address);
+  assert.equal(wl.primary_wallet.has_signer, true);
+  assert.equal(wl.wallets.length, 1);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-intents-'));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const srv = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const pSend = await sessionCall('intent_run', { intent: 'send 2 oct to bob', agent: 'claude' }, sockPath);
+    assert.equal(pSend.requires_approval, true);
+    assert.equal(pSend.result.proposal_id, 1);
+    assert.equal(pSend.result.wallet, 'octra');
+    assert.equal(pSend.result.to, bobW.address);
+    assert.equal(pSend.result.simulation_ok, true);
+    assert.equal(transfers.length, 0);
+
+    const exSend = await sessionCall('wallet_approve', { id: 1 }, sockPath);
+    assert.equal(exSend.proposal.status, 'executed');
+    assert.equal(transfers.length, 1);
+    assert.deepEqual(transfers[0], { to: bobW.address, raw: '2000000' });
+
+    const pCall = await sessionCall('intent_run', { intent: `call circle ${CHILD} set_read_only [0]`, agent: 'codex' }, sockPath);
+    assert.equal(pCall.requires_approval, true);
+    assert.equal(pCall.result.proposal_id, 2);
+    assert.equal(pCall.result.op, 'circle_call');
+    assert.equal(pCall.result.method, 'set_read_only');
+    const exCall = await sessionCall('wallet_approve', { id: 2 }, sockPath);
+    assert.equal(exCall.proposal.status, 'executed');
+    assert.equal(exCall.proposal.result.op, 'circle_call');
+
+    const pSign = await sessionCall('intent_run', { intent: 'sign with octra: Verify Circle ownership', agent: 'agy' }, sockPath);
+    assert.equal(pSign.requires_approval, true);
+    assert.equal(pSign.result.proposal_id, 3);
+    const exSign = await sessionCall('wallet_approve', { id: 3 }, sockPath);
+    assert.equal(exSign.proposal.status, 'executed');
+    assert.equal(exSign.proposal.result.scheme, 'octra-ed25519');
+    assert.equal(exSign.proposal.result.address, primaryW.address);
+
+    const hfRes = await sessionCall('intent_run', { intent: 'handoff to codex: Verify cross-chain routing', agent: 'claude' }, sockPath);
+    assert.equal(hfRes.result.ok, true);
+    assert.equal(hfRes.result.hid, 1);
+    assert.equal((await client.getHandoff(1, false)).to_agent, 'codex');
+
+    const memRes = await sessionCall('intent_run', { intent: 'remember projects/intent: Verified E2E3 intent write', agent: 'claude' }, sockPath);
+    assert.equal(memRes.result.ok, true);
+    assert.equal((await client.getContext('projects/intent')).body, 'Verified E2E3 intent write');
+
+    const balRes = await sessionCall('intent_run', { intent: 'check balances', agent: 'claude' }, sockPath);
+    assert.equal(balRes.result.balances.length, 2);
+    assert.equal(balRes.result.balances[0].name, 'octra');
+    assert.equal(balRes.result.balances[0].balance, '10');
+    assert.equal(balRes.result.balances[1].name, 'bob');
+    assert.equal(balRes.result.balances[1].balance, '1.5');
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

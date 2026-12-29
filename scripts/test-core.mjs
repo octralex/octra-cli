@@ -46,6 +46,7 @@ import {
 } from '../lib/chains.mjs';
 import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
 import * as sdk from '../index.mjs';
+import { parseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { parseMiniFlags } from '../lib/tui.mjs';
@@ -198,7 +199,53 @@ test('zero-dep EVM (Keccak, secp256k1, EIP-55, EIP-1559) and Solana (import, tra
   assert.deepEqual(parsed.pos, ['codex', 'Run this prompt']);
 });
 
-test('session daemon and 20-tool MCP server enforce secret policies, wallet opacity, and approval queue', async () => {
+test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing, handoffs, memory, and balances', () => {
+  const octDest = generateWallet().address;
+  const sOct = parseIntent(`send 2.5 oct to ${octDest}`);
+  assert.equal(sOct.action, 'send');
+  assert.equal(sOct.chain, 'octra');
+  assert.equal(sOct.amount, '2.5');
+  assert.equal(sOct.to, octDest);
+
+  const sBase = parseIntent('send 0.01 eth on base from base-ops to 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+  assert.equal(sBase.action, 'send');
+  assert.equal(sBase.chain, 'base');
+  assert.equal(sBase.wallet, 'base-ops');
+
+  const sSol = parseIntent('transfer 0.25 sol to 9y9zMj3x24r4d5QMq15KYVwptGz3yQEWUhpgP5hSHios');
+  assert.equal(sSol.action, 'send');
+  assert.equal(sSol.chain, 'solana');
+
+  const vCirc = parseIntent(`view circle ${octDest} get_meta`);
+  assert.equal(vCirc.action, 'circle_view');
+  assert.equal(vCirc.method, 'get_meta');
+
+  const cCirc = parseIntent(`call circle ${octDest} set_read_only [0]`);
+  assert.equal(cCirc.action, 'circle_call');
+  assert.deepEqual(cCirc.params, [0]);
+
+  const sg = parseIntent('sign with octra: hello octra');
+  assert.equal(sg.action, 'sign');
+  assert.equal(sg.wallet, 'octra');
+  assert.equal(sg.message, 'hello octra');
+
+  const hf = parseIntent('handoff to codex: audit parser edge cases');
+  assert.equal(hf.action, 'handoff_create');
+  assert.equal(hf.to_agent, 'codex');
+
+  const mem = parseIntent('remember projects/app: deployed v0.3.3');
+  assert.equal(mem.action, 'ctx_put');
+  assert.equal(mem.slot, 'projects/app');
+
+  assert.equal(parseIntent('check balances').action, 'balances_all');
+  assert.equal(parseIntent('balance octra').action, 'balance');
+  assert.equal(parseIntent('list wallets').action, 'list_wallets');
+  assert.equal(parseIntent('approvals').action, 'list_proposals');
+  assert.equal(parseIntent('status').action, 'status');
+  assert.throws(() => parseIntent('do something completely unsupported'), /could not parse intent/);
+});
+
+test('session daemon and 21-tool MCP server enforce secret policies, wallet opacity, intents, and approval queue', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-test-'));
   const sockPath = path.join(tmpDir, 'session.sock');
   const privHex = '0x' + '00'.repeat(31) + '01';
@@ -262,14 +309,15 @@ test('session daemon and 20-tool MCP server enforce secret policies, wallet opac
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'cloud_get_secret', arguments: { name: 'api/demo' } } }) + '\n');
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'cloud_wallet_propose_sign', arguments: { name: 'evm/treasury', message: 'Login to DEX', agent: 'claude', reason: 'Auth challenge' } } }) + '\n');
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'cloud_wallet_proposals', arguments: { status: 'pending' } } }) + '\n');
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'cloud_intent', arguments: { intent: 'status', agent: 'claude' } } }) + '\n');
 
-    for (let i = 0; i < 40 && responses.length < 7; i++) {
+    for (let i = 0; i < 40 && responses.length < 8; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     mcp.kill();
-    assert.equal(responses.length, 7);
+    assert.equal(responses.length, 8);
     assert.equal(responses[0].result.serverInfo.name, 'octracloud');
-    assert.equal(responses[1].result.tools.length, 20);
+    assert.equal(responses[1].result.tools.length, 21);
     assert.match(responses[2].result.content[0].text, /0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf/);
     assert.equal(responses[3].result.isError, true);
     assert.match(responses[3].result.content[0].text, /access denied/);
@@ -278,6 +326,7 @@ test('session daemon and 20-tool MCP server enforce secret policies, wallet opac
     assert.match(responses[5].result.content[0].text, /pending_owner_approval/);
     assert.match(responses[6].result.content[0].text, /Login to DEX/);
     assert.ok(!responses[6].result.content[0].text.includes(privHex));
+    assert.match(responses[7].result.content[0].text, /Test Cloud/);
 
     assert.equal((await pingSession(sockPath)).pending_approvals, 1);
     const approved = await sessionCall('wallet_approve', { id: 1 }, sockPath);
@@ -302,7 +351,7 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   assert.match(b, /infra\/ops/);
   assert.match(b, /cloud_wallet_list/);
 
-  for (const sym of ['Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559', 'parseSolanaSecret', 'importExternalWallet', 'NETWORKS']) {
+  for (const sym of ['Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559', 'parseSolanaSecret', 'importExternalWallet', 'parseIntent', 'executeIntent', 'NETWORKS']) {
     assert.ok(sdk[sym], `missing SDK export ${sym}`);
   }
 });

@@ -1,6 +1,6 @@
 {
   "name": "octra",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Zero-dependency Octra CLI, JS SDK, and encrypted onchain agent workspace (Circles, shared memory, handoffs, Secrets Vault, and ETH/Solana wallets across claude, codex, kimi, and agy).",
   "type": "module",
   "license": "MIT",

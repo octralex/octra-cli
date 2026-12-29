@@ -36,11 +36,21 @@ node __CLOUD_CLI__ handoff done <hid> --agent kimi --summary "completed summary"
 node __CLOUD_CLI__ handoff new --from kimi --to claude --title "<title>" --summary "<summary>" --next "step 1|step 2" --ctx <slot>
 ```
 
-Inspect encrypted secrets metadata, external chain wallets, and read-only cross-chain RPC calls (never reveals owner-only private keys):
+Run natural-language Octra and cross-chain intents (transfers, Circle calls, and signatures are automatically simulated and queued for explicit owner approval via `--propose`):
+
+```bash
+node __CLOUD_CLI__ do "send 2 oct to <oct_addr|wallet|handle>" --propose --agent kimi
+node __CLOUD_CLI__ do "send 0.01 eth on base to 0x..." --propose --agent kimi
+node __CLOUD_CLI__ do "check balances"
+node __CLOUD_CLI__ do "handoff to codex: <task>" --agent kimi
+```
+
+Inspect encrypted secrets metadata, primary & external chain wallets, and read-only cross-chain RPC calls (never reveals owner-only private keys):
 
 ```bash
 node __CLOUD_CLI__ secret ls
 node __CLOUD_CLI__ wallet ls
+node __CLOUD_CLI__ wallet balance octra
 node __CLOUD_CLI__ wallet balance <name>
 node __CLOUD_CLI__ wallet tokens <name> [--tokens 0x...,0x...]
 node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra> --method <rpc_method> --params '[...]'

@@ -39,7 +39,7 @@ On first run, `octra` walks through the full autonomous setup:
 2. Lets you **Create a new private cloud** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.
 3. Generates a fresh Ed25519 Octra wallet (or imports an existing wallet JSON), displays exact funding instructions (including official Octra mainnet bridging and client docs), and auto-polls onchain balance until funding confirms. Unused OCT stays 100% yours and can be withdrawn anytime via `octracloud withdraw`.
 4. Deploys `octracloud-wasm/1.2`, initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
-5. Scans `claude`, `codex`, `kimi`, and `agy`, runs native login flows if needed, wires secret-free MCP (`octracloud`, 20 tools) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the full-screen arrow-key terminal TUI.
+5. Scans `claude`, `codex`, `kimi`, and `agy`, runs native login flows if needed, wires secret-free MCP (`octracloud`, 21 tools including natural-language `cloud_intent`) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the full-screen arrow-key terminal TUI with your generated primary `octra` wallet ready for transfers, Circle calls, handoffs, and cross-chain ops.
 
 ## Security & Privacy Guarantees
 
@@ -57,8 +57,16 @@ On first run, `octra` walks through the full autonomous setup:
 ## Everyday Terminal Commands
 
 ```bash
+# Natural-language intents (primary Octra wallet, Circle calls, cross-chain transfers, handoffs, memory)
+octra do "send 2 oct to oct..."
+octra do "send 0.01 eth on base to 0x..."
+octra do "call circle oct... get_meta"
+octra do "handoff to codex: implement parser"
+octra do "remember projects/app: deployed v0.3.3"
+octra do "check balances"
+
 # Open full-screen arrow-key terminal TUI (or run setup wizard on first launch; --repl for classic line REPL)
-octracloud
+octra
 
 # Check or connect claude, codex, kimi, and agy subscriptions
 octracloud subs

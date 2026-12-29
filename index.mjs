@@ -48,6 +48,7 @@ export {
   toEip55,
   verifySecp256k1
 } from './lib/chains.mjs';
+export { executeIntent, parseIntent } from './lib/intents.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
 export { Rpc, Signer } from './lib/rpc.mjs';
 export {

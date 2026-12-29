@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { AGENT_IDS, connectAgent, inspectAllAgents, launchAgent, unwireAgentIntegration } from '../lib/agents.mjs';
 import { AgentCloudClient } from '../lib/client.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
+import { executeIntent } from '../lib/intents.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { Rpc } from '../lib/rpc.mjs';
@@ -28,7 +29,7 @@ const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
-  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'yes'
+  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'yes', 'propose'
 ]);
 
 function parseArgs(argv) {
@@ -153,6 +154,12 @@ getting started:
   octra balance                                       Check operating Octra wallet balance
   octra withdraw <oct...> --amount <oct>              Withdraw OCT back to a self-custody wallet
 
+intents (natural language across Octra, Circles, handoffs & cross-chain):
+  octra do "send 2 oct to <oct...|wallet|handle>" [--propose] [--yes]
+  octra do "send 0.01 eth on base to 0x..." [--propose] [--yes]
+  octra do "call circle <oct...> <method> [json_params]" [--propose] [--yes]
+  octra do "handoff to codex: <task>" | "remember <slot>: <note>" | "check balances"
+
 circles & cross-chain RPC:
   octra circle info <circle_id> [--devnet|--mainnet|--rpc <url>]
   octra circle view <circle_id> <method> [--params '[...]'] [--devnet|--mainnet|--rpc <url>]
@@ -190,7 +197,7 @@ secrets & external chain wallets (HKDF subkey + policy-gated):
   octracloud wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>]
   octracloud wallet balance <name>                    Query live native balance on external chain RPC
   octracloud wallet tokens <name> [--tokens 0x...,]   Query SPL (Solana) or ERC-20 (EVM) token balances
-  octracloud wallet send <name> --to <addr> --amount <amt> [--data 0x...] [--yes]
+  octracloud wallet send <name|octra> --to <addr|name> [--amount <amt>] [--method <m> --params '[...]'] [--data 0x...] [--yes]
   octracloud wallet sign <name> --message "..."       Sign off-chain EIP-191 or Solana Ed25519 message
   octracloud wallet proposals [--status pending|all]  List cross-chain tx/sign proposals from agents
   octracloud wallet approve|reject <id>               Approve (sign & broadcast) or reject a pending proposal
@@ -452,6 +459,69 @@ async function main() {
     const client = await getUnlockedClient(opts);
     return fallbackFn(client);
   };
+
+  if (cmd === 'do' || cmd === 'intent') {
+    const text = (typeof opts.intent === 'string' && opts.intent) ? opts.intent : pos.slice(1).join(' ').trim();
+    if (!text) {
+      throw new Error('usage: octra do "<intent>" (e.g. octra do "send 2 oct to oct...", octra do "check balances", octra do "handoff to codex: ...")');
+    }
+    const agent = opts.agent || process.env.OCTRA_CLOUD_AGENT || 'cli';
+    if (opts.propose) {
+      if (!activeSock) throw new Error('session daemon is locked (run "octra unlock" first to queue proposals)');
+      const res = await sessionCall('intent_run', { intent: text, agent });
+      printOut(res, true);
+      return;
+    }
+    if (activeSock) {
+      const res = await sessionCall('intent_run', { intent: text, agent });
+      if (!res.requires_approval) {
+        printOut(res, true);
+        return;
+      }
+      const pid = res.result?.proposal_id;
+      if (!opts.yes) {
+        console.log(JSON.stringify(res.result, null, 2));
+        const ans = await promptPassword('Type YES to approve, sign, and broadcast: ');
+        if (ans.trim().toUpperCase() !== 'YES') {
+          if (pid) {
+            try { await sessionCall('wallet_reject', { id: pid, reason: 'cancelled in cli' }); } catch {}
+          }
+          throw new Error('aborted by owner');
+        }
+      }
+      const approved = await sessionCall('wallet_approve', { id: pid });
+      printOut({ ok: true, intent: res.intent, proposal: approved.proposal }, true);
+      return;
+    }
+    const client = await getUnlockedClient(opts);
+    const res = await executeIntent(client, text, { agent });
+    if (!res.requires_approval) {
+      printOut(res, true);
+      return;
+    }
+    if (res.prepared) {
+      if (!opts.yes) {
+        console.log(JSON.stringify(res.prepared.prepared, null, 2));
+        const ans = await promptPassword('Type YES to sign and broadcast: ');
+        if (ans.trim().toUpperCase() !== 'YES') throw new Error('aborted by owner');
+      }
+      const sent = await client.executePreparedWalletTx(res.prepared.wallet, res.prepared.prepared);
+      printOut({ ok: true, intent: res.intent, result: sent }, true);
+      return;
+    }
+    if (res.prepared_sign) {
+      if (!opts.yes) {
+        console.log(JSON.stringify(res.prepared_sign, null, 2));
+        const ans = await promptPassword('Type YES to sign message: ');
+        if (ans.trim().toUpperCase() !== 'YES') throw new Error('aborted by owner');
+      }
+      const sig = await client.signWalletMessage(res.prepared_sign.name, res.prepared_sign.message);
+      printOut({ ok: true, intent: res.intent, result: sig }, true);
+      return;
+    }
+    printOut(res, true);
+    return;
+  }
 
   if (cmd === 'status') {
     const st = await callOp('status', {}, (c) => c.getStatus());
@@ -808,16 +878,19 @@ async function main() {
     }
     if (sub === 'send') {
       const name = pos[2];
-      if (!name || (!opts['tx-b64'] && (!opts.to || !opts.amount))) {
-        throw new Error('usage: octracloud wallet send <name> --to <addr> --amount <amt> [--data 0x...] [--yes]');
+      if (!name || (!opts['tx-b64'] && !opts.method && (!opts.to || !opts.amount)) || (opts.method && !opts.to)) {
+        throw new Error('usage: octra wallet send <name|octra> --to <addr|name> [--amount <amt>] [--method <m> --params \'[...]\'] [--data 0x...] [--yes]');
       }
       const client = await getUnlockedClient(opts);
+      const callParams = opts.params ? JSON.parse(opts.params) : [];
       const prep = await client.prepareWalletTx({
         name,
         to: opts.to || '',
         amount: opts.amount || '',
         data: opts.data || '0x',
-        txB64: opts['tx-b64'] || ''
+        txB64: opts['tx-b64'] || '',
+        method: opts.method || '',
+        params: Array.isArray(callParams) ? callParams : [callParams]
       });
       if (!opts.yes) {
         console.log(JSON.stringify(prep.prepared, null, 2));

@@ -919,3 +919,24 @@ test('tagging an agent makes it the sticky recipient until switched and shows it
   const okEarly = await executeIntent(routeClient, 'send 1 ETH to iris via base for lunch', { proposeTx: async p => p });
   assert.equal(okEarly.result.name, 'studio');
 });
+
+test('implicit OCT checks named sources in the reason before choosing the primary wallet', async () => {
+  const primary = { name: 'octra', chain: 'octra-devnet', is_primary: true, has_signer: true };
+  const studio = { name: 'studio', chain: 'octra-devnet', has_signer: true };
+  const proposed = [];
+  let reads = 0;
+  const client = {
+    primaryOctraWalletMeta: () => primary,
+    async listWallets() {
+      reads++;
+      return { primary_wallet: primary, wallets: [studio] };
+    }
+  };
+  const send = text => executeIntent(client, text, { proposeTx: async p => { proposed.push(p.name); return p; } });
+  assert.equal((await send('send 1 OCT to iris for lunch on Friday')).result.name, 'octra');
+  assert.equal(reads, 0);
+  await assert.rejects(send('send 1 OCT to iris for lunch from studio today'), /wallet routing/i);
+  assert.deepEqual(proposed, ['octra']);
+  assert.equal((await send('send 1 OCT to iris from studio for lunch today')).result.name, 'studio');
+  assert.equal((await send('send 1 OCT to iris for lunch from home today')).result.name, 'octra');
+});

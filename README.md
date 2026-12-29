@@ -29,7 +29,7 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | Tab, Shift+Tab or 1 to 7 | Move between home, agents, handoffs, memory, wallets, secrets and approvals |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
 | `/` | Browse commands. Use the arrows and Tab to complete |
-| `@codex <prompt>` | Send a single prompt to Codex with shared Circle context |
+| `@claude` or `@codex <prompt>` | Switch active chat recipient (follow-ups stay with that agent until you tag another) |
 | `/agent` | Choose a default agent (including `onchain` for Resource Compute) |
 | `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
 | `/playbook` | View or sync the pinned `agents.md` playbook shared with every agent |

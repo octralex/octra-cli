@@ -16,7 +16,7 @@ import { AgentCloudClient } from '../lib/client.mjs';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'octui-'));
 process.env.OCTRA_HOME = home;
 process.env.OCTRA_SOCK = path.join(home, 'ui.sock');
-const { demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, relatedRequests, reviewFields, sections } = await import('../lib/workspace.mjs');
+const { createWorkspace, demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, promptRoute, relatedRequests, reviewFields, sections } = await import('../lib/workspace.mjs');
 const { createActions } = await import('../lib/actions.mjs');
 const { frame } = await import('../lib/views.mjs');
 const { sessionCall, startSessionServer } = await import('../lib/session.mjs');
@@ -802,4 +802,59 @@ test('option word keys, SGR mouse wheel, persistent chat history, and visible ad
   const chatView = plain(frame(app, t, 105, 20).join('\n'));
   assert.match(chatView, /chat/);
   assert.match(chatView, /scroll/);
+});
+
+test('tagging an agent makes it the sticky recipient until switched and shows it in the prompt', async () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  app.activeAgent = 'codex';
+  const calls = [];
+  const notices = [];
+  const actions = createActions(app, {
+    client: {},
+    feed() {},
+    open(tab) { app.tab = tab; },
+    draw() {},
+    notify(msg) { notices.push(msg); },
+    launch: async (id, { prompt }) => {
+      calls.push([id, prompt]);
+      return { code: 0, stdout: 'ok' };
+    }
+  });
+
+  assert.equal(promptRoute(app), 'codex');
+  await actions.submit('@claude look around');
+  await delay(10);
+  assert.equal(app.activeAgent, 'claude');
+  assert.equal(promptRoute(app), 'claude code');
+
+  await actions.submit('yes');
+  await delay(10);
+  assert.deepEqual(calls, [['claude', 'look around'], ['claude', 'yes']]);
+
+  app.input = field('@gem');
+  assert.equal(jumpList(app)[0]?.label, '@antigravity');
+  app.input = field('');
+
+  await actions.submit('@gemini');
+  assert.equal(app.tab, 'home');
+  assert.equal(app.activeAgent, 'agy');
+  assert.equal(promptRoute(app), 'antigravity');
+  assert.match(notices.at(-1), /antigravity/);
+
+  await actions.submit('check handoff #1');
+  await delay(10);
+  assert.deepEqual(calls.at(-1), ['agy', 'check handoff #1']);
+
+  app.input = field('send 0.1 oct to alice');
+  assert.equal(promptRoute(app), 'octra');
+  app.input = field('/wallets');
+  assert.equal(promptRoute(app), 'octra');
+  app.input = field('');
+  assert.equal(promptRoute(app), 'antigravity');
+
+  const restored = createWorkspace({
+    feed: [{ kind: 'you / claude code', text: 'hi' }, { kind: 'claude code', text: 'hello' }]
+  });
+  assert.equal(restored.activeAgent, 'claude');
 });

@@ -1,0 +1,38 @@
+{
+  "deployed_at": "2026-12-29T06:31:47.945Z",
+  "network": "octra-devnet-9871-cluster",
+  "rpc_url": "https://devnet.octrascan.io/rpc",
+  "circle_id": "octA5LAwzKmEFA4PBDUfe2AWuTsttudY3syYUGpn2FDLU23",
+  "owner_address": "oct26vfVwg8SWEjumZw2bzeapa1p1DXAKTzLQpxwB36rKYN",
+  "program_version": "agent-cloud-wasm/1.0",
+  "wasm_bytes": 19432,
+  "wasm_sha256": "086f045c7d93421d1b72e245ea8c6f96177b8eb297994c745269c0e3b8cb487e",
+  "key_epoch": 2,
+  "txs": {
+    "deploy": "dabfc294ceb25a17f249228fa21e004c74fe1ca787e62e9e12b9fb08fd58b615",
+    "init": "f9aa2a39228133d50265d7dfd86e48b7814106c172f8eb61a0ca7bae9c803fad",
+    "owner_member_key": "a65b343a3c7ece1d4cf010b48a7cf125677edae24a07fa78f6349dd9e44fc6e8",
+    "register_vault": "33b2be06259bd4f8df6adff83ec2756246e7997818c495fd45eed72088c22236",
+    "ctx_ep1": "7be53bd8e921a96ab7a3fc2ef6517fd3a8f2ba47c10f5a70ea997801ac0a2f68",
+    "add_peer": "969612126c1f7676994f9adaefcfe1be5d26d6801395a8dddbdd12686480f021",
+    "handoff1_create": "41b27041752bf52bf6e41bbfc851827b50c346ee8bcfc531d0bd85bc1bb154a5",
+    "handoff1_claim": "557c9c727f7ffaf118045c3e29dbc06193f5730bb0e3f5d234f48eda296a6304",
+    "handoff1_note": "99c05af0fcd1d75c0d6d4096add5a90d579d4c49032e28eff8dfc15eed332028",
+    "handoff1_done": "fca13eeaf72f77a0dab98d5bd80df152caf8aaaec336b18966c52d83ce083d75",
+    "rotate_revoke_peer": "99b4f7f984a2887b602d333be491c189131986ca68caedf6c88069bcbc3d9b21",
+    "ctx_ep2": "059d85d7f619ccd43e641123f796caeda2611751d11a35db6e9be9affd93a9aa",
+    "handoff2_create": "973bc955ca625b5ed24651439d2154ac98c2359f71d8e4ae959e153ea26cd8db"
+  },
+  "verified": {
+    "roaming_password_unlock": true,
+    "wrong_password_rejected": true,
+    "outsider_write_rejected": true,
+    "plaintext_write_rejected": true,
+    "cas_conflict_rejected": true,
+    "raw_rpc_zero_plaintext_leak": true,
+    "ecdh_member_unlock": true,
+    "lease_lock_enforced": true,
+    "revocation_and_epoch_rotation": true,
+    "dual_epoch_history_decrypt": true
+  }
+}

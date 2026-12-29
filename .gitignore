@@ -1,0 +1,8 @@
+program/target/
+*.wallet.json
+wallet.json
+wallets.json
+.env
+.DS_Store
+*.sock
+*.log

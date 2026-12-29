@@ -1,57 +1,80 @@
-# octra-cli
+# octra cli
 
-Zero-dependency Octra CLI, JavaScript SDK, built-in wallet and intent engine, and encrypted onchain agent workspace (`devnet` and `mainnet`).
+Run your agents, share notes and review wallet requests from one terminal. The CLI and JavaScript SDK use Node.js 20 or later and have no runtime dependencies.
 
-Run `npx octra-cli@latest` from any laptop to generate (or import) an Ed25519 Octra wallet, deploy a private E2E3-encrypted Octra Circle for shared memory, cross-agent handoffs, policy-gated secrets, and promptable ETH/Base/Arbitrum/Solana/Octra wallets, and connect `claude code`, `codex`, `kimi`, and `antigravity` via 21 secret-free MCP tools.
+## Try it offline
 
-## Install & Autonomous Onboarding
+From this checkout, run `node cli/cloud.mjs demo`. With the CLI installed, run `octra demo`.
 
-```bash
-npx octra-cli@latest
-```
+The preview opens a sample workspace without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **5** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
 
-Or install globally (exposes `octra` and `octra-cli`):
+## Install and open
 
-```bash
+```sh
 npm install -g octra-cli
 octra
 ```
 
-Or use as a zero-dependency JavaScript SDK:
+You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.mjs` in place of `octra` to run that revision.
+
+Create a workspace, enter the Circle ID and password of an existing one, or press 3 to explore offline. Devnet uses test OCT. Mainnet uses real OCT. Creating a Circle generates or imports a wallet, waits for funding, then deploys the bundled Circle program. Keep the password and Circle ID in a password manager. The primary wallet is called `octra` and pays for Circle writes.
+
+Connect installed agents during setup or later under **agents**. Claude Code, Codex and Antigravity use MCP. Kimi uses its skill and the CLI. Agent connections are local to the machine where the CLI runs.
+
+## Inside the workspace
+
+| Control | What it does |
+| --- | --- |
+| Enter on an empty prompt | Open the next request, handoff or suggested action |
+| Tab, Shift+Tab or 1 to 7 | Move between home, agents, handoffs, memory, wallets, secrets and approvals |
+| Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
+| `/` | Browse commands. Use the arrows and Tab to complete |
+| `@codex <prompt>` | Send a single prompt to Codex with shared Circle context |
+| `/agent` | Choose a default agent (including `onchain` for Resource Compute) |
+| `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
+| Up/down, Enter | Select an item and open its actions |
+| N, R | Create an item or refresh the workspace while browsing |
+| Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |
+| Page Up / Page Down | Read longer details, activity and review screens |
+| Esc | Dismiss a dialog, return home or clear the current prompt |
+| `/clear` | Clear home activity and prompt history |
+| `/lock` | End the matching local agent session and quit |
+| Ctrl+C | Leave the interface. An existing local agent session can stay open |
+
+Type `balances` to check all wallets, `/send` for a guided transfer or `handoff to codex: check the release build` to create a task. Open-ended prompts go to the default agent. One-off prompts run while you browse. Open **agents** to stop a running prompt. Stopping a prompt does not undo any actions already taken.
+
+Use `octra help` for the command map, `octra help wallet` for a topic or `octra help all` for the full list. Piped commands that return structured data keep JSON output. Use `--json` for the same format in a terminal.
+
+### Terminal settings
+
+- Set `OCTRA_THEME=light` or `OCTRA_THEME=dark` to override background detection.
+- Set `NO_COLOR=1` for monochrome or `OCTRA_ASCII=1` for plain interface symbols. Workspace text keeps its original characters.
+- Set `OCTRA_REDUCED_MOTION=1` for static progress indicators.
+- Use `octra --repl` for line mode. A dumb terminal uses line mode automatically. Below 21 columns or 7 rows the full-screen interface asks for a resize.
+
+## Privacy and approvals
+
+- A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
+- Launching an agent can send decrypted notes and handoffs to the provider. Keep credentials out of prompts and shared memory. Enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
+- **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
+- MCP exposes 22 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
+- Use `octra lock` to close the local session. The default idle timeout is 30 minutes. Requests live in that session and disappear when it closes. Passive approval checks do not extend the timeout.
+- Plain OCT follows the active Circle. An explicit network must match the signing wallet. A watch-only address cannot sign. Unavailable token precision is shown in raw units.
+
+## JavaScript SDK
 
 ```js
-import { Rpc, Signer, AgentCloudClient, generateWallet, parseIntent, NETWORKS } from 'octra-cli';
+import { Rpc, NETWORKS, parseIntent } from 'octra-cli';
 
 const rpc = new Rpc(NETWORKS.devnet.rpc_url);
 const status = await rpc.call('octra_status', []);
+const intent = parseIntent('check balances');
 ```
-
-On first run, `octra` walks through the full autonomous setup:
-
-1. Explains the built-in wallet, natural-language intent engine, onchain Circle workspace, and exact E2E3 privacy guarantees.
-2. Lets you **Create a new Octra workspace** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.
-3. Generates a fresh Ed25519 Octra wallet (or imports an existing wallet JSON), shows exact funding instructions, and auto-polls onchain balance until funding confirms. This becomes your built-in primary `octra` wallet; funds stay 100% yours and withdrawable anytime via `octra withdraw`.
-4. Deploys the `#![no_std]` Rust `wasm_v1` Circle (`dist/agent-cloud.wasm`), initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
-5. Scans `claude code`, `codex`, `kimi`, and `antigravity`, wires 21 secret-free MCP tools (`octra`, including `cloud_intent`) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the prompt-first terminal TUI.
-
-## Security & Privacy Guarantees
-
-- **Strict onchain privacy:** The `wasm_v1` contract is allowlist-gated and rejects plaintext or stale-epoch writes (`err 133`/`134`) as well as unauthorized callers (`err 103`/`104`).
-- **Hidden metadata:** Context slot names, secret names, titles, agent names, and stored external wallet addresses are HMAC-blinded (`slot_tag` / `sec_tag`) and wrapped inside `E2E3:<key_epoch>:` AES-256-GCM AAD ciphertexts.
-- **Dedicated Secrets Vault & HKDF subkey:** Secret values and external wallet private keys are encrypted under a separate HKDF-derived subkey (`secret_key`) and never returned in list queries.
-- **Approval-gated intents & signing:** Every OCT transfer, Circle write (`circle_call`), EVM transfer/contract call, Solana transfer, or message signature proposed by an agent is dry-run simulated first and queued for explicit owner approval in the TUI (or `octra wallet approve <id>`).
-- **Daemon-enforced agent secret policies:**
-  - `owner-only` (default, mandatory for `wallet` kind): owner-only, strictly refused to MCP/agent calls.
-  - `env-only`: injected into subprocess environment in RAM via `octra exec --secret <name> -- <cmd...>` without writing `.env` files or exposing plaintext to LLMs.
-  - `agent-readable`: explicit opt-in for non-sensitive dev tokens.
-- **Zero secrets in agent configs:** Connected `claude`, `codex`, `kimi`, and `agy` configs contain no passwords or private keys. Unlocked keys stay strictly in RAM behind `~/.octra/session.sock` (`0600`) with idle auto-lock TTL. Running `octra lock` immediately blocks agent access.
-- **Roaming & revocation:** Unlock from any machine with `Circle ID + password` (`V2:` 600k-iter PBKDF2-SHA256 vault + `PW1:` epoch wraps). Rotate passwords with `octra passwd` and revoke members cryptographically with `octra rotate-key --revoke <oct...>`.
-- **Observable onchain metadata:** Your Octra address, tx epochs, ciphertext sizes, and record counts remain visible on the public ledger. Use a strong unique password and keep only small operating OCT balances in this wallet.
 
 ## Everyday Terminal Commands
 
 ```bash
-# Open full-screen arrow-key terminal TUI (or run first-time onboarding; --repl for classic line REPL)
+# Open the workspace or run setup
 octra
 
 # Natural-language intents (built-in octra wallet, Circle calls, cross-chain sends, handoffs, memory)
@@ -62,10 +85,14 @@ octra do "handoff to codex: implement parser"
 octra do "remember projects/app: deployed v0.3.4"
 octra do "check balances"
 
-# Direct Circle queries & calls
+# Direct Circle queries, calls, and Resource Compute (e.g. onchain LLM Circles)
 octra circle info <circle_id>
 octra circle view <circle_id> get_meta
 octra circle call <circle_id> <method> --params '[...]'
+octra model set --circle <root_circle_id> --method infer --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --unit-price 1 --fee-cap 2000000000 --label qwen3-0.6b
+octra model show
+octra compute --prompt "hello from octra"
+octra compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --params '[...]'
 
 # Check or connect claude code, codex, kimi, and antigravity subscriptions
 octra subs
@@ -106,7 +133,7 @@ octra wallet proposals
 octra wallet approve 1
 octra chain call --chain base --method eth_blockNumber --params '[]'
 
-# Launch any connected agent with decrypted contexts, handoffs, and 21 MCP tools
+# Launch a connected agent with selected notes and handoffs
 octra run claude --handoff 2
 octra run codex --handoff 2
 octra run antigravity --ctx memory/charter

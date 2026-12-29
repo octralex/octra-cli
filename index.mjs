@@ -48,6 +48,31 @@ export {
   toEip55,
   verifySecp256k1
 } from './lib/chains.mjs';
+export {
+  buildModelPromptParams,
+  buildSignedComputeRead,
+  buildSignedResourceComputeParams,
+  computeDomainHash,
+  computeReadHash,
+  DEFAULT_COMPUTE_LIMITS,
+  extractComputeText,
+  normalizeComputeIntent,
+  parseComputeModelConfig,
+  resourceComputeCertificateHash,
+  resourceComputeInputHash,
+  resourceComputeIntentHash,
+  resourceComputeRequestHash,
+  resourceComputeSelectionHash,
+  resourceComputeValidatorMap,
+  resourceComputeValidatorSetHash,
+  resourceComputeValidatorSetPayload,
+  resourceComputeVoteHash,
+  resourceComputeVoteId,
+  runResourceCompute,
+  validateComputeSpec,
+  verifyResourceComputeFinished,
+  verifyValidatorSetProof
+} from './lib/compute.mjs';
 export { executeIntent, parseIntent, tryParseIntent } from './lib/intents.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
 export { Rpc, Signer } from './lib/rpc.mjs';

@@ -5,11 +5,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { buildCloudBriefing } from '../lib/agents.mjs';
 import { AgentCloudClient, splitUtf8ByByteBudget } from '../lib/client.mjs';
-import { encryptE2E3, generateEpochBundle, generatePassphrase, generateWallet, recordAad, sha256Hex } from '../lib/crypto.mjs';
+import {
+  computeDomainHash,
+  computeReadHash,
+  resourceComputeCertificateHash,
+  resourceComputeInputHash,
+  resourceComputeIntentHash,
+  resourceComputeRequestHash,
+  resourceComputeSelectionHash,
+  resourceComputeValidatorSetHash,
+  resourceComputeVoteHash,
+  resourceComputeVoteId,
+  runResourceCompute
+} from '../lib/compute.mjs';
+import { encryptE2E3, generateEpochBundle, generatePassphrase, generateWallet, pkcs8FromRawEd25519, recordAad, sha256Hex, verifyEd25519 } from '../lib/crypto.mjs';
 import { resolveNetwork } from '../lib/networks.mjs';
 import { Rpc, Signer } from '../lib/rpc.mjs';
 import { loadLocalConfig, pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
@@ -1035,5 +1049,258 @@ test('loadLocalConfig auto-migrates legacy ~/.octra-cloud/config.json into ~/.oc
     assert.ok(fs.existsSync(path.join(fakeHome, '.octra', 'config.json')));
   } finally {
     fs.rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test('runResourceCompute submits signed intent, polls with signed compute_read, handles epoch validator refresh, and verifies quorum certificate', async () => {
+  const cryptoMod = await import('node:crypto');
+  const callerW = generateWallet();
+  const signer = new Signer(new Rpc('https://offline.invalid'), callerW);
+  const circleId = generateWallet().address;
+  const graphRoot = '10'.repeat(32);
+  const modelRoot = '20'.repeat(32);
+  const programRoot = '30'.repeat(32);
+  const executorRoot = '40'.repeat(32);
+  const stateRoot = '50'.repeat(32);
+  const jobId = '60'.repeat(32);
+  const offerId = '70'.repeat(32);
+  const challenge = '80'.repeat(32);
+
+  const vals = Array.from({ length: 4 }, () => {
+    const w = generateWallet();
+    return { address: w.address, pubkey: w.public_key, key: pkcs8FromRawEd25519(w.private_key) };
+  }).sort((a, b) => (a.address < b.address ? -1 : 1))
+    .map((v, i) => ({ ...v, weight: String((i + 1) * 500000) }));
+  const totalW = vals.reduce((s, v) => s + BigInt(v.weight), 0n);
+  const quorumW = (totalW * 2n) / 3n + 1n;
+
+  const buildProof = (weightBump = 0n) => {
+    const adjVals = vals.map((v, i) => ({
+      address: v.address,
+      pubkey: v.pubkey,
+      weight: i === 0 ? (BigInt(v.weight) + weightBump).toString() : v.weight
+    }));
+    const tot = totalW + weightBump;
+    const qw = (tot * 2n) / 3n + 1n;
+    const proof = {
+      version: 'octra-validator-set-proof-v4',
+      chain_id: 'octra-devnet-9871-cluster',
+      n: adjVals.length,
+      f: 1,
+      quorum: 3,
+      weighted: true,
+      total_weight: tot.toString(),
+      quorum_weight: qw.toString(),
+      validators: adjVals
+    };
+    proof.validator_set_hash = resourceComputeValidatorSetHash(proof, null, 'octra:consensus_validator_set:v2').toString('hex');
+    return proof;
+  };
+
+  let headEpoch = 5000;
+  let pollCount = 0;
+  let submittedParams = null;
+  let proofCalls = 0;
+  const proofInitial = buildProof(0n);
+  const proofRotated = buildProof(100n);
+
+  const mockRpc = {
+    async call(method, params) {
+      if (method === 'node_status') {
+        return { result: { head_epoch: headEpoch, state_root: stateRoot } };
+      }
+      if (method === 'octra_validatorSetProof') {
+        proofCalls += 1;
+        return { result: proofCalls === 1 ? proofInitial : proofRotated };
+      }
+      if (method === 'octra_circleComputeSubmit') {
+        submittedParams = params[0];
+        const digest = resourceComputeIntentHash({ ...submittedParams, chain_id: 'octra-devnet-9871-cluster' });
+        assert.equal(verifyEd25519(submittedParams.caller_public_key, digest, submittedParams.caller_signature), true);
+        return { result: { status: 'waiting', job_id: jobId, node_id: vals[0].address } };
+      }
+      if (method === 'octra_circleComputeStatus') {
+        const readP = params[0];
+        const rd = computeReadHash({ ...readP, public_key: readP.caller_public_key });
+        assert.equal(verifyEd25519(readP.caller_public_key, rd, readP.caller_signature), true);
+        pollCount += 1;
+        headEpoch += 1;
+        if (pollCount < 2) return { result: { status: 'waiting', job_id: jobId, node_id: vals[0].address } };
+
+        const members = vals.map((v) => ({
+          node_id: v.address, graph_root: graphRoot, model_root: modelRoot,
+          program_root: programRoot, executor_root: executorRoot,
+          evidence_root: '91'.repeat(32), score: 'a1'.repeat(32)
+        }));
+        const selection = { offer_id: offerId, target_epoch: '5001', challenge, members, root: '' };
+        selection.root = resourceComputeSelectionHash(selection).toString('hex');
+        const inputHash = resourceComputeInputHash(submittedParams.method_name, submittedParams.params_json).toString('hex');
+        const inputBytes = Buffer.byteLength(submittedParams.method_name, 'utf8') + Buffer.byteLength(submittedParams.params_json, 'utf8');
+        const request = {
+          chain_id: 'octra-devnet-9871-cluster',
+          epoch_id: '5001',
+          expires_epoch: submittedParams.valid_until,
+          validator_set_root: proofRotated.validator_set_hash,
+          selection_root: selection.root,
+          circle_id: circleId,
+          state_root: stateRoot,
+          model_epoch: submittedParams.model_epoch,
+          model_state_root: submittedParams.model_state_root,
+          graph_root: graphRoot,
+          model_root: modelRoot,
+          program_root: programRoot,
+          executor_root: executorRoot,
+          caller: callerW.address,
+          session_id: submittedParams.session_id,
+          sequence: submittedParams.sequence,
+          input_hash: inputHash,
+          input_bytes: inputBytes,
+          max_output_bytes: submittedParams.max_output_bytes,
+          fuel_limit: submittedParams.fuel_limit,
+          guest_bytes: submittedParams.guest_bytes,
+          memory_bytes: submittedParams.memory_bytes,
+          unit_price: submittedParams.unit_price,
+          fee_cap: submittedParams.fee_cap
+        };
+        const requestId = resourceComputeRequestHash(request).toString('hex');
+        const outputJson = JSON.stringify({ text: 'hello from verified resource compute' });
+        const outputBuf = Buffer.from(outputJson, 'utf8');
+        const outputHash = computeDomainHash('octra:resource_compute_output', outputBuf).toString('hex');
+        const traceRoot = 'b1'.repeat(32);
+        const steps = '250000';
+        const votes = [];
+        const signers = [];
+        let signedWeight = 0n;
+        for (const v of vals.slice(1)) {
+          const vote = {
+            request_id: requestId, node_id: v.address, output_hash: outputHash, trace_root: traceRoot,
+            output_bytes: outputBuf.length, steps, operations: '500000', signature: ''
+          };
+          vote.signature = cryptoMod.sign(null, resourceComputeVoteHash(vote), v.key).toString('base64');
+          votes.push(vote);
+          signers.push({ node_id: v.address, weight: v.weight, vote_id: resourceComputeVoteId(vote).toString('hex') });
+          signedWeight += BigInt(v.weight);
+        }
+        const certificate = {
+          request_id: requestId, output_hash: outputHash, trace_root: traceRoot,
+          output_bytes: outputBuf.length, steps, operations: '500000',
+          signed_weight: signedWeight.toString(), signer_count: signers.length, signers, votes, root: ''
+        };
+        certificate.root = resourceComputeCertificateHash(certificate).toString('hex');
+        const maxQ = BigInt(submittedParams.unit_price) * BigInt(submittedParams.fuel_limit);
+        const usedQ = BigInt(submittedParams.unit_price) * BigInt(steps);
+        return {
+          result: {
+            status: 'finished',
+            request,
+            selection,
+            certificate,
+            output_json: outputJson,
+            quote: { used: usedQ.toString(), unused: (maxQ - usedQ).toString() }
+          }
+        };
+      }
+      throw new Error(`unexpected rpc method ${method}`);
+    }
+  };
+
+  const phases = [];
+  const res = await runResourceCompute({
+    rpc: mockRpc,
+    signer,
+    circleId,
+    methodName: 'infer',
+    params: ['say hi'],
+    graphRoot,
+    modelRoot,
+    programRoot,
+    executorRoot,
+    pollIntervalMs: 5,
+    onStatus: (s) => phases.push(s.phase)
+  });
+  assert.equal(res.verified, true);
+  assert.equal(res.text, 'hello from verified resource compute');
+  assert.equal(pollCount, 2);
+  assert.equal(proofCalls, 2);
+  assert.ok(phases.includes('proof') && phases.includes('submit') && phases.includes('poll') && phases.includes('verify'));
+  assert.equal(res.quote.used, '250000');
+  assert.equal(res.certificate.signer_count, 3);
+});
+
+test('CLI octra model set/show/clear and approval-gated octra compute work cleanly through the session daemon', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-compute-cli-'));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const modelCircle = generateWallet().address;
+  const workspaceCircle = generateWallet().address;
+  const primaryW = generateWallet();
+  let executedSpec = null;
+
+  const fakeClient = {
+    circleId: workspaceCircle,
+    rpcUrl: 'https://devnet.octrascan.io/rpc',
+    signer: { address: primaryW.address },
+    handle: 'owner',
+    keyEpoch: 1,
+    primaryOctraWalletMeta() {
+      return { name: 'octra', chain: 'octra-devnet', address: primaryW.address, is_primary: true, has_signer: true };
+    },
+    async executeResourceCompute(spec) {
+      executedSpec = spec;
+      return {
+        ok: true,
+        verified: true,
+        request_id: 'ab'.repeat(32),
+        circle_id: spec.circle_id,
+        method_name: spec.method_name,
+        output_json: '{"text":"verified onchain reply"}',
+        text: 'verified onchain reply',
+        quote: { used: '1000', unused: '1999999000', fee_cap: spec.fee_cap },
+        certificate: { root: 'cd'.repeat(32), signer_count: 3, selected_count: 4 }
+      };
+    }
+  };
+  const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
+  const env = { HOME: tmpDir, OCTRA_HOME: tmpDir, OCTRA_SOCK: sockPath, PATH: process.env.PATH };
+  const execFileAsync = promisify(execFile);
+  const runCli = async (...args) => {
+    const r = await execFileAsync(process.execPath, [path.join(ROOT, 'cli', 'cloud.mjs'), ...args], {
+      cwd: ROOT, encoding: 'utf8', timeout: 6000, env
+    });
+    return JSON.parse(r.stdout);
+  };
+  try {
+    assert.equal((await runCli('model', 'show')).configured, false);
+    const setOut = await runCli(
+      'model', 'set',
+      '--circle', modelCircle,
+      '--method', 'infer',
+      '--graph-root', '11'.repeat(32),
+      '--model-root', '22'.repeat(32),
+      '--program-root', '33'.repeat(32),
+      '--executor-root', '44'.repeat(32),
+      '--unit-price', '1',
+      '--fee-cap', '2000000000',
+      '--label', 'qwen3-0.6b'
+    );
+    assert.equal(setOut.configured, true);
+    assert.equal(setOut.model.circle_id, modelCircle);
+    assert.equal((await runCli('model', 'show')).model.label, 'qwen3-0.6b');
+
+    const queued = await runCli('compute', '--prompt', 'hello octra', '--propose');
+    assert.equal(queued.status, 'pending_owner_approval');
+    assert.equal(queued.kind, 'compute');
+    assert.equal(queued.circle_id, modelCircle);
+    assert.equal(executedSpec, null);
+
+    const approved = await runCli('wallet', 'approve', String(queued.proposal_id), '--yes');
+    assert.equal(approved.proposal.status, 'executed');
+    assert.equal(approved.proposal.result.text, 'verified onchain reply');
+    assert.equal(executedSpec.params_json, '["hello octra"]');
+
+    assert.equal((await runCli('model', 'clear')).cleared, true);
+    assert.equal((await runCli('model', 'show')).configured, false);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

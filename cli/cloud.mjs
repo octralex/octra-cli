@@ -1,12 +1,17 @@
 #!/usr/bin/env node
+import { createInterface } from 'node:readline/promises';
+import { agentRows, outputFor, printReview, showHelp, showTable } from '../lib/cli-output.mjs';
+import { clean } from '../lib/terminal.mjs';
+import { parseEnvValues } from '../lib/workspace.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgents, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
+import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
 import { AgentCloudClient } from '../lib/client.mjs';
+import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
-import { executeIntent } from '../lib/intents.mjs';
+import { executeIntent, signatureReview, tryParseIntent } from '../lib/intents.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { Rpc } from '../lib/rpc.mjs';
@@ -30,7 +35,7 @@ const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
-  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'yes', 'propose'
+  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'yes', 'propose'
 ]);
 
 function parseArgs(argv) {
@@ -39,6 +44,7 @@ function parseArgs(argv) {
   let passthrough = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    if (a === '-h' || a === '-v') { opts[a[1]] = true; continue; }
     if (a === '--') {
       passthrough = argv.slice(i + 1);
       break;
@@ -64,12 +70,15 @@ function parseArgs(argv) {
   return { opts, pos, passthrough };
 }
 
-function printOut(data, asJson = false) {
-  if (asJson || typeof data !== 'string') {
-    console.log(JSON.stringify(data, null, 2));
-  } else {
-    console.log(data);
-  }
+async function confirmReview(request) {
+  printReview(request);
+  if (!process.stdin.isTTY) return (await promptPassword()).trim().toUpperCase() === 'YES';
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    const action = request.kind === 'sign' ? 'sign this message' : request.kind === 'compute' ? 'sign compute quote and run' : 'sign and send';
+    const answer = await rl.question('  type YES to ' + action + ' or enter to cancel > ');
+    return answer.trim().toUpperCase() === 'YES';
+  } finally { rl.close(); }
 }
 
 async function resolvePassword(opts, promptLabel = 'workspace password: ') {
@@ -106,13 +115,13 @@ function resolveTarget(opts) {
 }
 
 async function getUnlockedClient(opts) {
-  const { rpcUrl, circleId, handle } = resolveTarget(opts);
+  const { rpcUrl, network, circleId, handle } = resolveTarget(opts);
   if (!CIRCLE_RE.test(circleId)) {
     throw new Error('no circle configured (run "octra init" or "octra join --circle <oct...>")');
   }
   const wallet = loadWalletOpt(opts);
   const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts);
-  return AgentCloudClient.unlock({ rpcUrl, circleId, password, wallet, handle });
+  return AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, handle });
 }
 
 async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK) {
@@ -141,84 +150,10 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK)
   throw new Error('failed to start local unlock session daemon');
 }
 
-function showHelp() {
-  console.log(`octra cli: zero-dependency octra cli, js sdk, wallet & intent engine, and encrypted onchain agent workspace
-
-getting started:
-  octra                                               run first-time setup wizard, or open prompt-first terminal tui
-  octra init [--devnet | --mainnet]                   guided onboarding: wallet, funding, circle deploy, agent setup
-  octra privacy                                       explain workflow, intents, and e2e3 encryption guarantees
-  octra deploy --wallet <json> [--devnet|--mainnet] [--name "..."] [--handle owner]
-  octra join --circle <oct...> [--devnet|--mainnet] [--handle owner]
-  octra unlock [--ttl 1800]                           unlock into in-memory 0600 unix-socket daemon
-  octra lock                                          immediately lock daemon and wipe ram keys
-  octra status [--json]                               show circle state, key epoch, balance, and agents
-  octra balance                                       check built-in octra wallet balance
-  octra withdraw <oct...> --amount <oct>              withdraw oct back to a self-custody wallet
-
-intents (natural language across octra, circles, handoffs & cross-chain):
-  octra do "send 2 oct to <oct...|wallet|handle>" [--propose] [--yes]
-  octra do "send 0.01 eth on base to 0x..." [--propose] [--yes]
-  octra do "call circle <oct...> <method> [json_params]" [--propose] [--yes]
-  octra do "handoff to codex: <task>" | "remember <slot>: <note>" | "check balances"
-
-circles & cross-chain rpc:
-  octra circle info <circle_id> [--devnet|--mainnet|--rpc <url>]
-  octra circle view <circle_id> <method> [--params '[...]'] [--devnet|--mainnet|--rpc <url>]
-  octra circle call <circle_id> <method> [--params '[...]']
-  octra chain call --chain <id> --method <rpc> [--params '[...]'] [--wallet <name>]
-
-subscriptions (claude code, codex, kimi, antigravity):
-  octra subs [--json]                                 check auth & wiring for all 4 agent subscriptions
-  octra connect [claude|codex|kimi|antigravity|all] [--login] [--skip-login]
-  octra disconnect [claude|codex|kimi|antigravity|all]
-
-shared contexts (e2e3 encrypted + cas revisioned):
-  octra ctx ls [--all]
-  octra ctx get <slot|cid> [--raw]
-  octra ctx put <slot> (--body "..." | --file <path>) [--title "..."] [--tags "a,b"] [--agent <id>] [--rev N] [--pin]
-  octra ctx rm <slot>
-
-cross-agent handoffs (e2e3 encrypted + epoch leases):
-  octra handoff ls [--status open|claimed|done|all] [--to <agent>]
-  octra handoff show <hid>
-  octra handoff new --title "..." [--from <agent>] [--to <agent|any>] [--summary "..."] [--body "..."] [--next "a|b"] [--refs "x,y"] [--ctx <slot>] [--priority normal]
-  octra handoff claim <hid> [--lease 300] [--agent <id>] [--note "..."]
-  octra handoff note <hid> --body "..." [--agent <id>]
-  octra handoff done|release|cancel <hid> [--summary "..."] [--body "..."] [--agent <id>]
-
-secrets & multi-chain wallets (hkdf subkey + policy-gated):
-  octra secret ls [--kind all|secret|env|wallet|ssh_key]
-  octra secret set <name> [--kind secret|env|ssh_key] [--policy owner-only|env-only|agent-readable] [--desc "..."] [--value "..." | --file <path>]
-  octra secret get <name> [--raw]
-  octra secret rm <name>
-  octra exec --secret <name1,name2> -- <cmd...>       inject decrypted secret(s) into subprocess env in ram
-  octra wallet ls                                     list built-in octra + stored external wallets
-  octra wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."]
-  octra wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>]
-  octra wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>]
-  octra wallet balance <octra|name>                   query live native balance on octra or external chain rpc
-  octra wallet tokens <name> [--tokens 0x...,]        query spl (solana) or erc-20 (evm) token balances
-  octra wallet send <octra|name> --to <addr|name> [--amount <amt>] [--method <m> --params '[...]'] [--data 0x...] [--yes]
-  octra wallet sign <octra|name> --message "..."      sign octra ed25519, evm eip-191, or solana ed25519 message
-  octra wallet proposals [--status pending|all]       list pending/executed tx & signature proposals from agents
-  octra wallet approve|reject <id>                    approve (sign & broadcast) or reject a pending proposal
-
-agent launcher (injects decrypted context + 21 live mcp tools):
-  octra run <claude|codex|kimi|antigravity> [--handoff <hid>] [--ctx <slot1,slot2>] [--claim] [--print] [--prompt "..."]
-
-security & admin:
-  octra wallet-new [--out <path>]                     generate a new ed25519 octra wallet
-  octra members | member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]
-  octra passwd | rotate-key [--revoke <oct...>] | upgrade [--wasm <path>] | rollover [--wasm <path>] | set-read-only on|off
-  octra mcp-server                                    run zero-dependency mcp stdio server (21 tools)
-
-networks: --devnet (https://devnet.octrascan.io/rpc) | --mainnet (https://octra.network/rpc) | --rpc <url>`);
-}
-
 async function main() {
   const { opts, pos, passthrough } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
+  const printOut = outputFor(cmd, opts);
 
   if (cmd === '_daemon') {
     await runSessionDaemonFromStdin();
@@ -229,12 +164,17 @@ async function main() {
     return;
   }
   if (cmd === 'help' || opts.help || opts.h) {
-    showHelp();
+    showHelp(cmd === 'help' ? pos[1] : cmd, fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim());
     return;
   }
   if (cmd === 'version' || opts.version || opts.v) {
     const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
     console.log(`octra ${v}`);
+    return;
+  }
+  if (cmd === 'demo' || opts.demo) {
+    const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+    await startInteractiveShell({ demo: true, version });
     return;
   }
   if (cmd === 'privacy') {
@@ -249,12 +189,18 @@ async function main() {
       cloudCliPath: __file,
       wasmPath: opts.wasm || DEFAULT_WASM,
       presetNetwork: presetNet,
-      presetRpc: opts.rpc || '',
+      presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
       spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
       version: v
     });
+    if (!client) return startInteractiveShell({ demo: true, version: v });
     if (!opts['no-shell'] && process.stdin.isTTY) {
-      await startInteractiveShell({ client, cloudCliPath: __file });
+      const cfgNow = loadLocalConfig();
+      await startInteractiveShell({
+        client, cloudCliPath: __file, version: v, network: client.network, workspace: cfgNow.cloud_name,
+        computeModel: parseComputeModelConfig(cfgNow.compute_model),
+        forceRepl: Boolean(opts.repl || opts['no-tui'])
+      });
     }
     return;
   }
@@ -270,12 +216,9 @@ async function main() {
     return;
   }
   if (cmd === 'subs') {
-    const subs = inspectAllAgents();
+    const subs = await inspectAllAgentsAsync();
     if (opts.json) { printOut(subs, true); return; }
-    for (const s of subs) {
-      const tag = !s.installed ? 'missing' : (!s.authenticated ? 'not_logged_in' : (s.wired ? 'connected' : 'logged_in_unwired'));
-      console.log(`${agentDisplayName(s.id).padEnd(13)} ${tag.padEnd(18)} [${s.wire_mode || '-'}] ${s.detail}`);
-    }
+    showTable('agents', agentRows(subs));
     return;
   }
   if (cmd === 'connect') {
@@ -289,10 +232,7 @@ async function main() {
       }));
     }
     if (opts.json) { printOut(results, true); return; }
-    for (const r of results) {
-      if (r.ok) console.log(`ok   ${agentDisplayName(r.id).padEnd(13)} ${r.wired.detail} (${r.status.detail})`);
-      else console.log(`fail ${agentDisplayName(r.id).padEnd(13)} ${r.error}`);
-    }
+    showTable('agents', results.map(r => [agentDisplayName(r.id), r.ok ? r.wired.detail : r.error]));
     if (results.some((r) => !r.ok)) process.exitCode = 1;
     return;
   }
@@ -302,6 +242,48 @@ async function main() {
     printOut(results, true);
     return;
   }
+  if (cmd === 'model') {
+    const sub = pos[1] || 'show';
+    if (sub === 'show' || sub === 'get') {
+      const model = parseComputeModelConfig(loadLocalConfig().compute_model);
+      printOut({ configured: Boolean(model), model }, true);
+      return;
+    }
+    if (sub === 'clear' || sub === 'rm') {
+      const cfg = loadLocalConfig();
+      delete cfg.compute_model;
+      saveLocalConfig(cfg);
+      printOut({ ok: true, cleared: true }, true);
+      return;
+    }
+    if (sub === 'set') {
+      const spec = validateComputeSpec({
+        label: opts.label || opts.name || '',
+        circle_id: opts.circle || pos[2] || '',
+        method_name: opts.method || pos[3] || 'infer',
+        graph_root: opts['graph-root'] || '',
+        model_root: opts['model-root'] || '',
+        program_root: opts['program-root'] || '',
+        executor_root: opts['executor-root'] || '',
+        unit_price: opts['unit-price'],
+        fee_cap: opts['fee-cap'],
+        fuel_limit: opts['fuel-limit'],
+        guest_bytes: opts['guest-bytes'],
+        memory_bytes: opts['memory-bytes'],
+        max_output_bytes: opts['max-output'],
+        expected_validator_set_hash: opts['validator-set-hash'] || ''
+      });
+      const template = typeof opts.template === 'string' ? opts.template : '';
+      if (template) buildModelPromptParams('test', template);
+      const saved = { ...spec, params_template: template };
+      const cfg = loadLocalConfig();
+      saveLocalConfig({ ...cfg, compute_model: saved });
+      printOut({ ok: true, configured: true, model: saved }, true);
+      return;
+    }
+    throw new Error(`unknown model subcommand: ${sub} (use show, set, or clear)`);
+  }
+
   if (cmd === 'lock') {
     const sock = activeSocketPath();
     const legacy = legacySocketPath();
@@ -327,7 +309,7 @@ async function main() {
       if (confirm !== password) throw new Error('passwords do not match');
     }
     const deployed = await AgentCloudClient.deployNew({
-      rpcUrl,
+      rpcUrl, network,
       wallet,
       wasmPath,
       password,
@@ -373,7 +355,7 @@ async function main() {
     const handle = opts.handle || '';
     const wallet = loadWalletOpt(opts);
     const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Workspace password: ');
-    const client = await AgentCloudClient.unlock({ rpcUrl, circleId, password, wallet, handle });
+    const client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, handle });
     const st = await client.getStatus();
     const cfg = loadLocalConfig();
     const nextCfg = {
@@ -423,11 +405,19 @@ async function main() {
         cloudCliPath: __file,
         wasmPath: opts.wasm || DEFAULT_WASM,
         presetNetwork: presetNet,
-        presetRpc: opts.rpc || '',
+        presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
         spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
         version: cliVer
       });
-      await startInteractiveShell({ client, cloudCliPath: __file });
+      if (!client) return startInteractiveShell({ demo: true, version: cliVer });
+      if (!opts['no-shell']) {
+        const cfgNow = loadLocalConfig();
+        await startInteractiveShell({
+          client, cloudCliPath: __file, version: cliVer, network: client.network, workspace: cfgNow.cloud_name,
+          computeModel: parseComputeModelConfig(cfgNow.compute_model),
+          forceRepl: Boolean(opts.repl || opts['no-tui'])
+        });
+      }
       return;
     }
     const isInteractiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
@@ -435,18 +425,18 @@ async function main() {
     if (isInteractiveTty && !opts.wallet) {
       printUnlockPortal({
         version: cliVer,
-        workspace: cfg.cloud_name || cfg.handle || 'workspace',
+        workspace: cfg.circle_id === circleId ? cfg.cloud_name || cfg.handle || 'workspace' : opts.handle || 'workspace',
         network,
         circleId
       });
       const password = (typeof opts.password === 'string' && opts.password)
         || process.env.OCTRA_PASSWORD
         || process.env.OCTRA_CLOUD_PASSWORD
-        || await promptPassword('  workspace password ❯ ');
+        || await promptPassword('  workspace password');
       console.log('');
-      const spin = startInlineSpinner('unlocking encrypted vault & circle keys...');
+      const spin = startInlineSpinner('unlocking workspace');
       try {
-        client = await AgentCloudClient.unlock({ rpcUrl, circleId, password, handle: cfg.handle || opts.handle || '' });
+        client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, handle: opts.handle || cfg.handle || '' });
         spin.stop();
       } catch (err) {
         spin.stop();
@@ -462,7 +452,7 @@ async function main() {
       && pendingCircle === client.circleId
       && (!pendingNet || pendingNet === network);
     if (matchesPending) {
-      const rpcChanged = Boolean(opts.rpc || process.env.OCTRA_CLOUD_RPC) && rpcUrl !== (cfg.rpc_url || '');
+      const rpcChanged = Boolean(opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC) && rpcUrl !== (cfg.rpc_url || '');
       if (rpcChanged) {
         await verifyRpcNetwork(new Rpc(rpcUrl), net);
       }
@@ -480,20 +470,46 @@ async function main() {
       }
     }
     await startInteractiveShell({
-      client,
+      client, version: cliVer, network, workspace: cfg.circle_id === client.circleId ? cfg.cloud_name : '',
+      computeModel: parseComputeModelConfig(cfg.compute_model),
       cloudCliPath: __file,
       forceRepl: Boolean(opts.repl || opts['no-tui'])
     });
     return;
   }
 
-  const useDirect = Boolean(opts.wallet || opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD);
+  const externalRpc = cmd === 'chain' || cmd === 'wallet' && ['new', 'import', 'add'].includes(pos[1]);
+  const clientOpts = { ...opts, ...(externalRpc ? { rpc: undefined } : {}), ...(cmd === 'chain' ? { wallet: undefined } : {}) };
+  const useDirect = Boolean(clientOpts.wallet || opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD);
   const activeSock = !useDirect ? await pingSession() : null;
 
+  if (activeSock && cmd !== 'circle') {
+    const { circleId, rpcUrl } = resolveTarget(clientOpts);
+    const endpointSelected = clientOpts.rpc || opts.mainnet || opts.devnet || opts.network || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC;
+    const circleSelected = cmd !== 'compute' && (opts.circle || process.env.OCTRA_CIRCLE || process.env.OCTRA_CLOUD_CIRCLE);
+    if ((circleSelected && activeSock.circle_id !== circleId) || (endpointSelected && activeSock.rpc_url !== rpcUrl)) {
+      throw new Error('agent session is open on a different Circle or endpoint. Run octra unlock for the intended workspace.');
+    }
+  }
+  const session = (op, params = {}) => sessionCall(op, { ...params, session_id: activeSock?.session_id });
+  const queued = async id => {
+    const list = await session('wallet_proposals', { status: 'pending' });
+    const p = list.proposals.find(p => p.id === id);
+    if (!p) throw new Error('pending request not found. Run octra wallet proposals.');
+    return p;
+  };
+  const reviewQueued = async (id, { created = false } = {}) => {
+    if (!opts.yes && !await confirmReview(await queued(id))) {
+      if (created) await session('wallet_reject', { id, reason: 'cancelled in CLI' });
+      throw new Error('cancelled');
+    }
+    return (await session('wallet_approve', { id })).proposal;
+  };
+  let direct;
   const callOp = async (op, params, fallbackFn) => {
-    if (activeSock) return sessionCall(op, params);
-    const client = await getUnlockedClient(opts);
-    return fallbackFn(client);
+    if (activeSock) return session(op, params);
+    direct ||= await getUnlockedClient(clientOpts);
+    return fallbackFn(direct);
   };
 
   if (cmd === 'do' || cmd === 'intent') {
@@ -501,32 +517,29 @@ async function main() {
     if (!text) {
       throw new Error('usage: octra do "<intent>" (e.g. octra do "send 2 oct to oct...", octra do "check balances", octra do "handoff to codex: ...")');
     }
-    const agent = opts.agent || process.env.OCTRA_CLOUD_AGENT || 'cli';
+    const agent = opts.agent || process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT || 'cli';
+    const parsed = tryParseIntent(text);
+    if (parsed?.action === 'approve_proposal' || parsed?.action === 'reject_proposal') {
+      if (!activeSock || opts.propose) throw new Error('open approvals in an unlocked workspace to review requests');
+      const proposal = parsed.action === 'approve_proposal' ? await reviewQueued(parsed.id) :
+        (await session('wallet_reject', { id: parsed.id, reason: parsed.reason })).proposal;
+      printOut({ ok: true, intent: parsed, proposal }, true);
+      return;
+    }
     if (opts.propose) {
       if (!activeSock) throw new Error('session daemon is locked (run "octra unlock" first to queue proposals)');
-      const res = await sessionCall('intent_run', { intent: text, agent });
+      const res = await session('intent_run', { intent: text, agent });
       printOut(res, true);
       return;
     }
     if (activeSock) {
-      const res = await sessionCall('intent_run', { intent: text, agent });
+      const res = await session('intent_run', { intent: text, agent });
       if (!res.requires_approval) {
         printOut(res, true);
         return;
       }
-      const pid = res.result?.proposal_id;
-      if (!opts.yes) {
-        console.log(JSON.stringify(res.result, null, 2));
-        const ans = await promptPassword('Type YES to approve, sign, and broadcast: ');
-        if (ans.trim().toUpperCase() !== 'YES') {
-          if (pid) {
-            try { await sessionCall('wallet_reject', { id: pid, reason: 'cancelled in cli' }); } catch {}
-          }
-          throw new Error('aborted by owner');
-        }
-      }
-      const approved = await sessionCall('wallet_approve', { id: pid });
-      printOut({ ok: true, intent: res.intent, proposal: approved.proposal }, true);
+      const proposal = await reviewQueued(res.result.proposal_id, { created: true });
+      printOut({ ok: true, intent: res.intent, proposal }, true);
       return;
     }
     const client = await getUnlockedClient(opts);
@@ -536,21 +549,13 @@ async function main() {
       return;
     }
     if (res.prepared) {
-      if (!opts.yes) {
-        console.log(JSON.stringify(res.prepared.prepared, null, 2));
-        const ans = await promptPassword('Type YES to sign and broadcast: ');
-        if (ans.trim().toUpperCase() !== 'YES') throw new Error('aborted by owner');
-      }
+      if (!opts.yes && !await confirmReview({ kind: 'tx', ...res.prepared })) throw new Error('cancelled');
       const sent = await client.executePreparedWalletTx(res.prepared.wallet, res.prepared.prepared);
       printOut({ ok: true, intent: res.intent, result: sent }, true);
       return;
     }
     if (res.prepared_sign) {
-      if (!opts.yes) {
-        console.log(JSON.stringify(res.prepared_sign, null, 2));
-        const ans = await promptPassword('Type YES to sign message: ');
-        if (ans.trim().toUpperCase() !== 'YES') throw new Error('aborted by owner');
-      }
+      if (!opts.yes && !await confirmReview(await signatureReview(client, res.prepared_sign.name, res.prepared_sign.message))) throw new Error('cancelled');
       const sig = await client.signWalletMessage(res.prepared_sign.name, res.prepared_sign.message);
       printOut({ ok: true, intent: res.intent, result: sig }, true);
       return;
@@ -561,7 +566,7 @@ async function main() {
 
   if (cmd === 'status') {
     const st = await callOp('status', {}, (c) => c.getStatus());
-    const subs = inspectAllAgents();
+    const subs = await inspectAllAgentsAsync();
     printOut({ ...st, session_daemon: Boolean(activeSock), subscriptions: subs }, true);
     return;
   }
@@ -579,6 +584,11 @@ async function main() {
     }
     const isRaw = opts['amount-raw'] !== undefined;
     const amt = isRaw ? opts['amount-raw'] : opts.amount;
+    if (process.stdin.isTTY && !opts.yes) {
+      const primary = (await callOp('wallet_list', {}, c => c.listWallets())).primary_wallet;
+      if (!await confirmReview({ kind: 'tx', wallet: 'octra', chain: primary.chain, address: primary.address,
+        prepared: { to, amount: String(amt), unit: isRaw ? 'raw OCT units' : 'OCT', family: 'octra' } })) throw new Error('cancelled');
+    }
     const res = await callOp('withdraw', { to, amount: amt, isRaw }, (c) => c.withdrawOct(to, amt, isRaw));
     printOut(res, true);
     return;
@@ -717,15 +727,7 @@ async function main() {
       } else {
         value = await promptPassword(`Secret value for "${name}": `);
       }
-      if ((opts.kind || 'secret') === 'env') {
-        envObj = {};
-        for (const line of value.split('\n')) {
-          const t = line.trim();
-          if (!t || t.startsWith('#')) continue;
-          const eq = t.indexOf('=');
-          if (eq > 0) envObj[t.slice(0, eq).trim()] = t.slice(eq + 1).trim();
-        }
-      }
+      if (opts.kind === 'env') envObj = parseEnvValues(value);
       const params = {
         name,
         kind: opts.kind || 'secret',
@@ -892,7 +894,7 @@ async function main() {
     }
     if (sub === 'proposals' || sub === 'approvals') {
       if (!activeSock) throw new Error('session daemon is locked (proposals live in the unlocked RAM daemon)');
-      const res = await sessionCall('wallet_proposals', { status: opts.status || 'all' });
+      const res = await session('wallet_proposals', { status: opts.status || 'all' });
       printOut(res, true);
       return;
     }
@@ -900,7 +902,8 @@ async function main() {
       const id = Number(pos[2]);
       if (!id) throw new Error('usage: octra wallet approve <proposal_id>');
       if (!activeSock) throw new Error('session daemon is locked (run "octra unlock" first)');
-      const res = await sessionCall('wallet_approve', { id });
+      if (process.stdin.isTTY && !opts.yes && !await confirmReview(await queued(id))) throw new Error('cancelled');
+      const res = await session('wallet_approve', { id });
       printOut(res, true);
       return;
     }
@@ -908,7 +911,7 @@ async function main() {
       const id = Number(pos[2]);
       if (!id) throw new Error('usage: octra wallet reject <proposal_id> [--reason "..."]');
       if (!activeSock) throw new Error('session daemon is locked (run "octra unlock" first)');
-      const res = await sessionCall('wallet_reject', { id, reason: opts.reason || 'rejected by owner' });
+      const res = await session('wallet_reject', { id, reason: opts.reason || 'rejected by owner' });
       printOut(res, true);
       return;
     }
@@ -917,9 +920,8 @@ async function main() {
       if (!name || (!opts['tx-b64'] && !opts.method && (!opts.to || !opts.amount)) || (opts.method && !opts.to)) {
         throw new Error('usage: octra wallet send <name|octra> --to <addr|name> [--amount <amt>] [--method <m> --params \'[...]\'] [--data 0x...] [--yes]');
       }
-      const client = await getUnlockedClient(opts);
       const callParams = opts.params ? JSON.parse(opts.params) : [];
-      const prep = await client.prepareWalletTx({
+      const request = {
         name,
         to: opts.to || '',
         amount: opts.amount || '',
@@ -927,12 +929,17 @@ async function main() {
         txB64: opts['tx-b64'] || '',
         method: opts.method || '',
         params: Array.isArray(callParams) ? callParams : [callParams]
-      });
-      if (!opts.yes) {
-        console.log(JSON.stringify(prep.prepared, null, 2));
-        const ans = await promptPassword('Type YES to sign and broadcast: ');
-        if (ans.trim().toUpperCase() !== 'YES') throw new Error('aborted by owner');
+      };
+      if (activeSock) {
+        const pending = await session('wallet_propose_tx', { ...request, agent: 'cli' });
+        if (opts.propose) return printOut(pending, true);
+        const proposal = await reviewQueued(pending.proposal_id, { created: true });
+        return printOut(proposal.result, true);
       }
+      if (opts.propose) throw new Error('run octra unlock before queuing a request');
+      const client = await getUnlockedClient(opts);
+      const prep = await client.prepareWalletTx(request);
+      if (!opts.yes && !await confirmReview({ kind: 'tx', ...prep })) throw new Error('cancelled');
       const res = await client.executePreparedWalletTx(prep.wallet, prep.prepared);
       printOut(res, true);
       return;
@@ -941,7 +948,15 @@ async function main() {
       const name = pos[2];
       const message = opts.message || pos.slice(3).join(' ');
       if (!name || !message) throw new Error('usage: octra wallet sign <octra|name> --message "..."');
+      if (activeSock && (process.stdin.isTTY || opts.propose || opts.yes)) {
+        const pending = await session('wallet_propose_sign', { name, message, agent: 'cli' });
+        if (opts.propose) return printOut(pending, true);
+        const proposal = await reviewQueued(pending.proposal_id, { created: true });
+        return printOut(proposal.result, true);
+      }
+      if (opts.propose) throw new Error('run octra unlock before queuing a request');
       const client = await getUnlockedClient(opts);
+      if (process.stdin.isTTY && !opts.yes && !await confirmReview(await signatureReview(client, name, message))) throw new Error('cancelled');
       const res = await client.signWalletMessage(name, message);
       printOut(res, true);
       return;
@@ -976,11 +991,87 @@ async function main() {
       if (!method) throw new Error('usage: octra circle call <circle_id> <method> [--params \'[...]\']');
       const params = opts.params ? JSON.parse(opts.params) : [];
       const client = await getUnlockedClient(opts);
-      const res = await client.signer.circleCall(targetCircle, method, Array.isArray(params) ? params : [params]);
+      const args = Array.isArray(params) ? params : [params];
+      if (process.stdin.isTTY && !opts.yes) {
+        const prep = await client.prepareWalletTx({ name: 'octra', to: targetCircle, method, params: args });
+        if (!await confirmReview({ kind: 'tx', ...prep })) throw new Error('cancelled');
+      }
+      const res = await client.signer.circleCall(targetCircle, method, args);
       printOut(res, true);
       return;
     }
     throw new Error(`unknown circle subcommand: ${sub}`);
+  }
+
+  if (cmd === 'compute') {
+    const savedModel = parseComputeModelConfig(loadLocalConfig().compute_model);
+    const firstArg = pos[1] || '';
+    const hasCirclePos = CIRCLE_RE.test(firstArg);
+    const circleId = opts.circle || (hasCirclePos ? firstArg : savedModel?.circle_id || '');
+    const methodName = opts.method || (hasCirclePos ? pos[2] : '') || savedModel?.method_name || '';
+    const promptText = typeof opts.prompt === 'string'
+      ? opts.prompt
+      : (!hasCirclePos && pos.length > 1 ? pos.slice(1).join(' ') : '');
+    let paramsJson;
+    if (typeof opts.params === 'string') {
+      JSON.parse(opts.params);
+      paramsJson = opts.params;
+    } else if (promptText) {
+      paramsJson = buildModelPromptParams(promptText, savedModel?.params_template || '');
+    } else {
+      paramsJson = '[]';
+    }
+    if (!circleId || !methodName) {
+      throw new Error(
+        'usage: octra compute <circle_id> <method> --graph-root <hex> --model-root <hex> --program-root <hex> --executor-root <hex> [--params \'[...]\'] [--unit-price 1] [--fee-cap 2000000000] [--yes] (or configure a default via "octra model set ...")'
+      );
+    }
+    const spec = validateComputeSpec({
+      circle_id: circleId,
+      method_name: methodName,
+      params_json: paramsJson,
+      graph_root: opts['graph-root'] || savedModel?.graph_root || '',
+      model_root: opts['model-root'] || savedModel?.model_root || '',
+      program_root: opts['program-root'] || savedModel?.program_root || '',
+      executor_root: opts['executor-root'] || savedModel?.executor_root || '',
+      unit_price: opts['unit-price'] ?? savedModel?.unit_price,
+      fee_cap: opts['fee-cap'] ?? savedModel?.fee_cap,
+      fuel_limit: opts['fuel-limit'] ?? savedModel?.fuel_limit,
+      guest_bytes: opts['guest-bytes'] ?? savedModel?.guest_bytes,
+      memory_bytes: opts['memory-bytes'] ?? savedModel?.memory_bytes,
+      max_output_bytes: opts['max-output'] ?? savedModel?.max_output_bytes,
+      expected_validator_set_hash: opts['validator-set-hash'] || savedModel?.expected_validator_set_hash || ''
+    });
+    if (activeSock) {
+      const pending = await session('compute_propose', {
+        ...spec,
+        agent: opts.agent || 'cli',
+        reason: opts.reason || (promptText ? `compute prompt: ${promptText.slice(0, 80)}` : `compute ${spec.method_name}`)
+      });
+      if (opts.propose) return printOut(pending, true);
+      const proposal = await reviewQueued(pending.proposal_id, { created: true });
+      return printOut(proposal.result, true);
+    }
+    if (opts.propose) throw new Error('run octra unlock before queuing a request');
+    const client = await getUnlockedClient(opts);
+    const pm = client.primaryOctraWalletMeta();
+    if (!opts.yes && !await confirmReview({ kind: 'compute', wallet: 'octra', chain: pm.chain, address: pm.address, prepared: spec })) {
+      throw new Error('cancelled');
+    }
+    const spin = process.stderr.isTTY ? startInlineSpinner('running Resource Compute') : null;
+    try {
+      const res = await client.executeResourceCompute(spec, {
+        onStatus: s => {
+          if (spin && s?.detail) spin.update?.(s.detail);
+        }
+      });
+      spin?.stop();
+      printOut(res, true);
+    } catch (err) {
+      spin?.stop();
+      throw err;
+    }
+    return;
   }
 
   if (cmd === 'chain') {
@@ -1090,7 +1181,7 @@ async function main() {
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(__file)) {
   main().catch((err) => {
-    console.error(err.message || err);
+    console.error('  ' + clean(err.message || err));
     process.exit(1);
   });
 }

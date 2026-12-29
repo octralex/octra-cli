@@ -11,7 +11,7 @@ All reads and writes go through the locally unlocked `0600` session socket (`OCT
 
 ## Common Commands
 
-Run natural-language Octra and cross-chain intents (transfers, Circle writes, and signatures are automatically simulated and queued for explicit owner approval via `--propose`):
+Use `--propose` to queue transfers, Circle calls and signatures for owner approval. Report a request as pending until its status changes. Distinguish balance checks from transaction simulations.
 
 ```bash
 node __CLOUD_CLI__ do "send 2 oct to <oct_addr|wallet|handle>" --propose --agent kimi
@@ -55,6 +55,8 @@ node __CLOUD_CLI__ wallet balance octra
 node __CLOUD_CLI__ wallet balance <name>
 node __CLOUD_CLI__ wallet tokens <name> [--tokens 0x...,0x...]
 node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra> --method <rpc_method> --params '[...]'
+node __CLOUD_CLI__ model show
+node __CLOUD_CLI__ compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --params '[...]' --propose --agent kimi
 ```
 
 Always identify yourself with `--agent kimi` (or `--from kimi`) so attribution stays clear across agent lanes.

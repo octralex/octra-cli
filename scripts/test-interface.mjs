@@ -1,0 +1,539 @@
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { clean, createPainter, CURSOR, edit, field, fit, inputLine, inputRows, plain, readKeys, theme, width, wrap } from '../lib/terminal.mjs';
+import { executeIntent, findWallet, parseIntent, signatureReview } from '../lib/intents.mjs';
+import { formatDecimalUnits, parseDecimalUnits } from '../lib/chains.mjs';
+import { fetchExternalTokens, prepareChainTxProposal } from '../lib/wallets.mjs';
+import { AgentCloudClient } from '../lib/client.mjs';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'octui-'));
+process.env.OCTRA_HOME = home;
+process.env.OCTRA_SOCK = path.join(home, 'ui.sock');
+const { demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, reviewFields, sections } = await import('../lib/workspace.mjs');
+const { createActions } = await import('../lib/actions.mjs');
+const { frame } = await import('../lib/views.mjs');
+const { sessionCall, startSessionServer } = await import('../lib/session.mjs');
+const { renderOctraEmblem } = await import('../lib/portal.mjs');
+const cli = fileURLToPath(new URL('../cli/cloud.mjs', import.meta.url));
+after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+const modes = [
+  { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+  { TERM: 'xterm-256color', COLORFGBG: '0;15' },
+  { TERM: 'vt100' },
+  { NO_COLOR: '1' },
+  { NO_COLOR: '', OCTRA_ASCII: '1', OCTRA_REDUCED_MOTION: '1' },
+  { TERM: 'dumb' }
+];
+const sizes = [[14, 5], [20, 7], [23, 8], [31, 10], [39, 13], [47, 16], [59, 18], [69, 21],
+  [74, 22], [79, 24], [85, 25], [99, 30], [119, 36], [179, 55]];
+
+test('responsive frames fit every row and column with color, no color, light and ASCII', () => {
+  const app = demoWorkspace('0.3.6');
+  for (const env of modes) {
+    const t = theme(env, true);
+    for (const [w, h] of sizes) {
+      for (const tab of sections) {
+        app.tab = tab;
+        const screen = frame(app, t, w, h);
+        assert.ok(screen.length <= h);
+        assert.ok(screen.every(line => width(line) <= w), tab + ' ' + w);
+        const joined = screen.join('');
+        if (w >= 20 && h >= 7 && tab === 'home') assert.equal(joined.split(CURSOR).length, 2);
+        if (!t.depth) assert.doesNotMatch(joined, /\x1b/);
+        if (t.ascii) assert.doesNotMatch(plain(joined), /[^\x00-\x7f]/);
+      }
+      const art = renderOctraEmblem({ t, w, h, subtitle: 'enter workspace', meta: 'devnet' });
+      assert.ok(art.every(line => width(line) <= w));
+    }
+  }
+});
+
+test('grapheme widths, line editing and terminal controls are consistent', () => {
+  const t = theme({ COLORTERM: 'truecolor' }, true);
+  assert.equal(width(t.iris('a界e\u0301👩‍💻🇨🇭')), 8);
+  assert.equal(plain(fit(t.sky('a界zen'), 4, '…')), 'a界…');
+  assert.equal(clean('hello\x1b[2J\x1b[31m!\r\nnext'), 'hello! next');
+  const f = field('🌙e\u0301界');
+  edit(f, { name: 'left' }); edit(f, { name: 'backspace' });
+  assert.equal(f.text, '🌙界');
+  edit(f, { name: 'home' }); edit(f, { name: 'delete' });
+  assert.equal(f.text, '界');
+  edit(f, { name: 'paste', text: 'test phrase ' });
+  edit(f, { name: 'word' });
+  assert.equal(f.text, 'test 界');
+  assert.ok(width(inputLine(t, field('好'.repeat(120)), 21)) <= 21);
+  assert.doesNotMatch(inputLine(t, f, 50, '', true), /test|界/);
+  const raw = '0x' + 'deaddad1'.repeat(50);
+  assert.equal(wrap(raw, 19, true).join(''), raw);
+});
+
+test('input decoder handles fragmented UTF-8, CSI and bracketed paste without submitting', async () => {
+  const result = [];
+  const decoder = readKeys(k => result.push(k));
+  const input = Buffer.from('🍵\x1b[A\x1b[200~first\nsecond\r\n\x1b[201~\x1b[Z\x1b');
+  for (const b of input) decoder.feed(Buffer.from([b]));
+  await delay(70);
+  decoder.stop();
+  assert.deepEqual(result.map(k => k.name), ['text', 'up', 'paste', 'backtab', 'esc']);
+  assert.equal(result[0].text, '🍵');
+  assert.equal(result[2].text, 'first\nsecond\r\n');
+});
+
+test('updates repaint only changed lines, clear after resize and restore the native cursor', () => {
+  let output = '';
+  const paint = createPainter({ write: s => { output += s; } });
+  paint(['first', 'abc' + CURSOR], 25, 3);
+  assert.match(output, /\x1b\[2;4H\x1b\[\?25h/);
+  output = '';
+  paint(['first', 'abc' + CURSOR], 25, 3);
+  assert.equal(output, '');
+  paint(['first', 'xyz'], 25, 3);
+  assert.equal(output.includes('first'), false);
+  assert.match(output, /\x1b\[\?25l/);
+  paint(['first'], 22, 2);
+  assert.match(output, /\x1b\[2J/);
+});
+
+test('all commands and exact matches stay reachable, including secrets versus secret', () => {
+  const app = demoWorkspace();
+  app.input = field('/');
+  const choices = jumpList(app);
+  assert.ok(choices.length > 20);
+  for (const c of choices) {
+    app.input = field(c.label);
+    assert.equal(jumpList(app)[0].label, c.label);
+  }
+  assert.equal(findItems(app, 'studio')[0].tab, 'wallets');
+  assert.equal(findItems(app, 'release task').length, 0);
+  assert.equal(findItems(app, 'release checklist')[0].id, 'release/checklist');
+  assert.equal(nextAction(app).tab, 'approvals');
+  app.approvals = [];
+  assert.equal(nextAction(app).tab, 'handoffs');
+  app.handoffs = [];
+  assert.equal(nextAction(app).create, true);
+});
+
+test('small reviews can be paged through to the final byte, with cancel selected', () => {
+  const t = theme({ NO_COLOR: '' }, true);
+  const app = demoWorkspace();
+  const p = { ...app.approvals[0], prepared: { ...app.approvals[0].prepared, data: '0x' + 'ef'.repeat(200) + '12' } };
+  const rows = reviewFields(p);
+  assert.equal(rows.find(([key]) => key === 'call data')[1], p.prepared.data);
+  assert.ok(rows.some(([key]) => key === 'funds check'));
+  app.dialog = { type: 'confirm', title: 'review', fields: rows, scroll: 0, index: 0,
+    options: [{ label: 'cancel' }, { label: 'sign and send' }] };
+  for (const [w, h] of sizes.slice(1)) {
+    app.dialog.scroll = 0;
+    let screen = frame(app, t, w, h).join('\n');
+    assert.match(screen, /\[cancel\]/);
+    assert.equal(app.dialog.index, 0);
+    app.dialog.scroll = app.dialog.maxScroll;
+    screen = frame(app, t, w, h).join('\n');
+    assert.ok(screen.includes('fee') || screen.includes('fe\ne'));
+  }
+});
+
+test('secret lists never inspect the value, including in find and preview', async () => {
+  const app = demoWorkspace();
+  app.tab = 'secrets';
+  Object.defineProperty(app.secrets[0], 'value', { get() { throw new Error('unexpected access'); } });
+  frame(app, theme(), 79, 24);
+  assert.ok(findItems(app, 'DEPLOY_TOKEN').length);
+  const messages = [];
+  const ui = { info: title => messages.push(title), pick: () => 'reveal', draw() {}, notify() {}, open() {} };
+  const actions = createActions(app, ui);
+  await actions.activate();
+  await actions.submit('/secret');
+  await actions.submit('@codex hello');
+  await actions.submit('send 1 ETH on base to studio');
+  assert.equal(messages.length, 4);
+  assert.ok(messages.every(m => m.includes('offline preview')));
+});
+
+test('zero-setup preview and help are plain when piped and never migrate or open a workspace', () => {
+  const empty = fs.mkdtempSync(path.join(home, 'demo-'));
+  fs.mkdirSync(path.join(empty, '.octra-cloud'));
+  fs.writeFileSync(path.join(empty, '.octra-cloud/config.json'), '{"handle":"no-contact"}');
+  for (const args of [['demo'], ['--demo'], ['-h'], ['help', 'wallet'], ['wallet', '--help'], ['privacy'], ['-v']]) {
+    const res = spawnSync(process.execPath, [cli, ...args], { env: { HOME: empty, TERM: 'dumb', PATH: '' }, encoding: 'utf8', timeout: 5000 });
+    assert.equal(res.status, 0, res.stderr);
+    assert.doesNotMatch(res.stdout, /[\x00\x1b]|no-contact/);
+    if (args.includes('wallet')) assert.match(res.stdout, /wallet balance/);
+    if (args[0].includes('demo')) assert.match(res.stdout, /preview/);
+  }
+  assert.equal(fs.existsSync(path.join(empty, '.octra')), false);
+});
+
+test('exact unit amounts round-trip down to one lamport, satoshi and wei', () => {
+  for (const [d, text] of [[6, '0.000001'], [8, '0.00000001'], [9, '0.000000001'], [18, '0.000000000000000001'], [18, '3.123456789012345678']]) {
+    assert.equal(formatDecimalUnits(parseDecimalUnits(text, d), d), text);
+  }
+});
+
+test('intent selection honors native assets, exact networks, named signers and the active primary address', async () => {
+  const p = { name: 'octra', chain: 'octra-devnet', is_primary: true, has_signer: true };
+  const client = {
+    primaryOctraWalletMeta: () => p,
+    listWallets: async () => ({ primary_wallet: p, wallets: [
+      { name: 'main', chain: 'evm', has_signer: true },
+      { name: 'watch', chain: 'base', has_signer: false },
+      { name: 'l2', chain: 'arbitrum', has_signer: true }
+    ] })
+  };
+  const intent = text => executeIntent(client, text, { proposeTx: async data => data });
+  assert.throws(() => parseIntent('send 2 SOL on base to bob'), /native asset/);
+  assert.throws(() => parseIntent('send 2 USDC on base to bob'), /unsupported asset/);
+  assert.throws(() => parseIntent('send 2 OCT to bob data 0xff'), /EVM/);
+  await assert.rejects(intent('send 2 ETH on base to bob'), /no signing wallet on base/);
+  await assert.rejects(intent('send 2 ETH on base from main to bob'), /main is on evm/);
+  await assert.rejects(intent('send 2 ETH from watch to bob'), /no signing wallet/);
+  await assert.rejects(intent('send 2 OCT on octra to bob'), /no signing wallet/);
+  assert.equal((await intent('send 2 OCT to bob')).result.name, 'octra');
+  assert.equal((await intent('send 2 OCT from primary to bob')).result.name, 'octra');
+  assert.equal((await intent('send 2 OCT on octra-devnet to bob')).result.name, 'octra');
+  assert.equal((await intent('send 2 ETH from l2 to bob')).result.name, 'l2');
+  assert.equal((await intent('send 2 ETH on arbitrum to bob')).result.name, 'l2');
+  const rpc = new AgentCloudClient({ rpcUrl: 'https://offline.invalid', network: 'devnet' });
+  rpc.signer = { address: 'demo' };
+  assert.equal(rpc.primaryOctraWalletMeta().chain, 'octra-devnet');
+  assert.equal(rpc.exportSessionState().network, 'devnet');
+});
+
+test('wrong chain ID stops a prepared transfer and failed SPL reads stay distinct from empty balances', async t => {
+  const address = '0x' + 'ab'.repeat(20);
+  const target = '0x' + 'cd'.repeat(20);
+  const walletMeta = { address, chain: 'base' };
+  let chain = '0x1', ok = 0;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const { method } = JSON.parse(options.body);
+    const results = { eth_chainId: chain, eth_getTransactionCount: '0x0', eth_gasPrice: '0x1', eth_maxPriorityFeePerGas: '0x1', eth_call: '0x5f5e100', eth_estimateGas: '0x5208' };
+    if (method === 'getTokenAccountsByOwner' && ok-- <= 0) throw new Error('offline');
+    return { ok: true, json: async () => ({ result: results[method] ?? { value: [] } }) };
+  });
+  const prep = () => prepareChainTxProposal({ walletMeta, to: target, amount: '0.000000000000000001' });
+  await assert.rejects(prep(), /expected 8453/);
+  chain = '0x2105';
+  const tx = await prep();
+  assert.equal(tx.amount_raw, '1');
+  assert.equal(tx.amount, '0.000000000000000001');
+  assert.match(reviewFields({ kind: 'tx', prepared: tx })[0][1], /0\.000000000000000001 ETH/);
+  const allInvalid = await fetchExternalTokens({ chain: 'base', address, tokenAddresses: [target] });
+  assert.equal(allInvalid.tokens[0].decimals, null);
+  assert.equal(allInvalid.tokens[0].amount, null);
+  assert.throws(() => formatDecimalUnits(1n, 256), /precision/);
+  const query = () => fetchExternalTokens({ chain: 'solana', address: '1'.repeat(32) });
+  await assert.rejects(query(), /unavailable/);
+  ok = 1;
+  assert.equal((await query()).unavailable_programs.length, 1);
+  ok = 2;
+  assert.deepEqual((await query()).tokens, []);
+});
+
+test('passive views leave expiry alone, a replacement session refuses a stale selection and only one approval executes', async () => {
+  let count = 0, complete;
+  const waiting = new Promise(resolve => { complete = resolve; });
+  const client = {
+    circleId: 'preview', rpcUrl: 'https://offline.invalid', signer: { address: 'demo' },
+    async getSecret() { return { kind: 'wallet', name: 'sample', chain: 'evm', value: 'fixture' }; },
+    async signWalletMessage() { count++; await waiting; return { signature: 'fixture' }; }
+  };
+  const server = await startSessionServer(client, { sockPath: process.env.OCTRA_SOCK });
+  try {
+    const first = await sessionCall('ping');
+    await delay(20);
+    await sessionCall('wallet_proposals', { passive: true });
+    const next = await sessionCall('ping', { passive: true });
+    assert.equal(next.expires_at, first.expires_at);
+    const { proposal_id: id } = await sessionCall('wallet_propose_sign', { name: 'sample', message: 'example' });
+    await assert.rejects(sessionCall('wallet_approve', { id, session_id: 'previous' }), /session changed/);
+    const request = sessionCall('wallet_approve', { id, session_id: first.session_id });
+    try {
+      for (let i = 0; i < 50 && !count; i++) await delay(4);
+      assert.equal(count, 1);
+      await assert.rejects(sessionCall('wallet_approve', { id }), /processing/);
+    } finally { complete(); }
+    assert.equal((await request).proposal.status, 'executed');
+    assert.equal(count, 1);
+  } finally { complete(); await server.close(); }
+});
+
+test('an agent prompt does not block review and a local stop uses the prompt signal', async () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  const log = [];
+  const actions = createActions(app, {
+    client: {}, feed: (...items) => log.push(items), open() {}, draw() {}, notify() {},
+    pick: async () => 'stop', confirm: async () => true,
+    launch: async (id, { signal }) => new Promise(resolve => {
+      assert.equal(id, 'codex');
+      signal.addEventListener('abort', () => resolve({ code: 0, stdout: 'stopped' }));
+    })
+  });
+  await actions.submit('@codex test prompt');
+  assert.equal(app.runs.size, 1);
+  assert.equal(nextAction(app).tab, 'approvals');
+  app.tab = 'agents'; app.cursor.agents = 1;
+  await actions.activate();
+  await delay(0);
+  assert.equal(app.runs.size, 0);
+  assert.equal(log.length, 1);
+});
+
+test('signing, approvals and a reveal require confirmation, and note edits keep their revision', async () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  let calls = 0, edits, seen;
+  const ui = { client: { signWalletMessage() { calls++; }, getSecret() { calls++; }, putContext(spec) { edits = spec; } },
+    ask: async () => 'sample text', confirm: async (title, rows) => { seen = rows; return false; },
+    busy() {}, draw() {}, notify() {}, open() {}, feed() {}, pick: () => 'reveal' };
+  const actions = createActions(app, ui);
+  await actions.submit('sign with octra: sample message');
+  assert.equal(seen.find(([name]) => name === 'message')[1], '"sample message"');
+  await actions.submit('approve 8');
+  assert.ok(seen.some(([name]) => name === 'to'));
+  app.tab = 'secrets';
+  await actions.activate();
+  assert.equal(calls, 0);
+  ui.confirm = () => true;
+  ui.pick = title => title === 'save note' ? true : 'edit';
+  ui.client.primaryOctraWalletMeta = () => app.wallets[0];
+  ui.client.listSecrets = async () => ({ secrets: [] });
+  ui.client.getStatus = async () => ({ balance: '1' });
+  ui.client.listHandoffs = async () => ({ handoffs: [] });
+  ui.client.listContexts = async () => ({ contexts: [] });
+  app.tab = 'memory';
+  const old = app.memory[0];
+  await createActions(app, ui).activate();
+  assert.equal(edits.expectedRev, old.rev);
+  assert.equal(edits.slot, old.slot);
+});
+
+test('first-run option 3 opens the offline preview without creating state', () => {
+  const dir = fs.mkdtempSync(path.join(home, 'first-'));
+  const res = spawnSync(process.execPath, [cli, 'init'], { input: '3\n', env: { HOME: dir, TERM: 'dumb', PATH: '' }, encoding: 'utf8', timeout: 3000 });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stdout, /explore offline/);
+  assert.match(res.stdout, /preview/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('network, wallet and agent aliases agree across the SDK and command surfaces', async () => {
+  const { canonicalAgent } = await import('../lib/agent-names.mjs');
+  const { isPrimaryWalletAlias } = await import('../lib/wallets.mjs');
+  assert.equal(canonicalAgent('antigravity'), 'agy');
+  assert.equal(canonicalAgent('Claude Code'), 'claude');
+  assert.equal(canonicalAgent('Luna'), 'Luna');
+  const request = parseIntent('send 0.1 ETH to friend on base from studio');
+  assert.equal(request.chain, 'base');
+  assert.equal(request.wallet, 'studio');
+  assert.equal(request.explicit_chain, true);
+  assert.throws(() => parseIntent('send 1 ETH on base to friend on sepolia'), /one transfer network/);
+  assert.equal(parseIntent('balance all').action, 'balances_all');
+  assert.equal(isPrimaryWalletAlias('Octra'), true);
+  const client = new AgentCloudClient({ rpcUrl: 'https://offline.invalid' });
+  await assert.rejects(client.addWatchWallet({ name: 'octra', chain: 'evm', address: '0x' + 'ab'.repeat(20) }), /primary octra wallet/);
+});
+
+test('env form confirms names only and replaces the actual environment entries', async () => {
+  assert.deepEqual(parseEnvValues('A=x=y\n# comment\nB=two'), { A: 'x=y', B: 'two' });
+  assert.throws(() => parseEnvValues('wrong-format'), /NAME=value/);
+  const app = demoWorkspace();
+  app.demo = false; app.tab = 'secrets';
+  const item = app.secrets[0];
+  item.kind = 'env';
+  const existing = { ...item, env: { SAMPLE: 'before' } };
+  let data, confirmed;
+  const ui = {
+    client: {
+      getSecret: async () => existing, putSecret: async params => { data = params; },
+      getStatus: async () => ({}), listSecrets: async () => ({ secrets: [item] }),
+      listHandoffs: async () => ({ handoffs: [] }), listContexts: async () => ({ contexts: [] }),
+      primaryOctraWalletMeta: () => app.wallets[0]
+    },
+    pick: async title => title.startsWith('access') ? 'env-only' : 'replace',
+    ask: async (title, hint, opts) => { assert.ok(opts.mask); return 'SAMPLE=after'; },
+    confirm: async (title, rows) => { confirmed = JSON.stringify(rows); return true; },
+    draw() {}, busy() {}, open() {}, notify() {}
+  };
+  await createActions(app, ui).activate();
+  assert.match(confirmed, /SAMPLE/);
+  assert.doesNotMatch(confirmed, /after|before/);
+  assert.deepEqual(data.env, { SAMPLE: 'after' });
+  assert.equal(data.expectedRev, item.rev);
+});
+
+test('CLI, SDK and MCP interoperate through the same disposable owner review queue', async () => {
+  const call = promisify(execFile);
+  let count = 0;
+  const primary = { name: 'octra', address: 'fixture', chain: 'octra-devnet', is_primary: true };
+  const client = {
+    circleId: 'example', rpcUrl: 'https://offline.invalid', signer: { address: 'fixture' },
+    primaryOctraWalletMeta() { return primary; },
+    async listWallets() { return { primary_wallet: primary, wallets: [] }; },
+    async getSecret() { return null; },
+    _isPrimaryWalletAlias(name) { return name === 'octra'; },
+    async prepareWalletTx({ name, to, amount }) {
+      return { wallet: name, chain: primary.chain, address: primary.address,
+        prepared: { family: 'octra', to, amount, unit: 'OCT', simulation_ok: true } };
+    },
+    async executePreparedWalletTx() { count++; return { tx_hash: 'mock-only' }; },
+    async signWalletMessage() { count++; return { signature: 'mock-only' }; }
+  };
+  const server = await startSessionServer(client, { sockPath: process.env.OCTRA_SOCK });
+  const env = { HOME: home, OCTRA_HOME: home, OCTRA_SOCK: process.env.OCTRA_SOCK, PATH: '' };
+  async function run(...args) {
+    const result = await call(process.execPath, [cli, ...args], { env, timeout: 3000 });
+    assert.doesNotMatch(result.stdout, /\x1b/);
+    return JSON.parse(result.stdout);
+  }
+  try {
+    const tx = await run('wallet', 'send', 'octra', '--to', 'demo', '--amount', '2.5', '--propose');
+    const sig = await run('wallet', 'sign', 'octra', '--message', 'sample', '--propose');
+    assert.equal(count, 0);
+    assert.equal((await run('wallet', 'proposals')).total, 2);
+    assert.equal((await run('do', 'reject ' + tx.proposal_id)).proposal.status, 'rejected');
+    assert.equal((await run('do', 'approve ' + sig.proposal_id, '--yes')).proposal.status, 'executed');
+    assert.equal(count, 1);
+    await assert.rejects(run('wallet', 'ls', '--mainnet'), /different Circle or endpoint/);
+    const result = spawnSync(process.execPath, [cli, 'mcp-server'], { env,
+      encoding: 'utf8', input: ['initialize', 'tools/list'].map((method, id) => JSON.stringify({ id: id + 1, jsonrpc: '2.0', method })).join('\n') + '\n' });
+    assert.equal(result.status, 0, result.stderr);
+    const [init, list] = result.stdout.trim().split('\n').map(line => JSON.parse(line).result);
+    assert.equal(init.serverInfo.name, 'octra');
+    assert.equal(init.serverInfo.version, fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim());
+    const names = list.tools.map(o => o.name);
+    assert.equal(new Set(names).size, 22);
+    assert.ok(names.includes('cloud_wallet_propose_tx') && names.includes('cloud_wallet_propose_sign') && names.includes('cloud_circle_propose_compute'));
+    assert.ok(!names.includes('cloud_wallet_approve'));
+  } finally { await server.close(); }
+});
+
+test('multiline editing wraps wide characters and follows the cursor inside the dialog', () => {
+  const t = theme({ NO_COLOR: '1' }, true);
+  const f = field('🌙月\nalpha\n好🌙');
+  edit(f, { name: 'up' });
+  assert.equal(f.text.slice(f.pos), 'pha\n好🌙');
+  edit(f, { name: 'down' });
+  assert.equal(f.pos, f.text.length);
+  const rows = inputRows(t, f, 4, 10);
+  assert.equal(rows.join('').replace(CURSOR, ''), f.text.replaceAll('\n', ''));
+  assert.equal(rows.at(-1), CURSOR);
+  const keys = [];
+  const decoder = readKeys(k => keys.push(k.name));
+  decoder.feed('\x1b\r\n\r');
+  decoder.stop();
+  assert.deepEqual(keys, ['linefeed', 'linefeed', 'enter']);
+  const app = demoWorkspace();
+  app.dialog = { title: 'note / content', type: 'input', multiline: true, field: field('試験\n'.repeat(8) + 'text '.repeat(55)) };
+  for (const [w, h] of sizes.slice(1)) {
+    const lines = frame(app, t, w, h);
+    assert.ok(lines.length <= h && lines.every(line => width(line) <= w));
+    assert.equal(lines.join('').split(CURSOR).length, 2);
+    app.dialog.mask = true;
+    assert.doesNotMatch(frame(app, t, w, h).join(''), /試験|text/);
+    app.dialog.mask = false;
+  }
+});
+
+test('expired handoffs return to open work while active and completed claims stay out', () => {
+  const app = demoWorkspace();
+  app.approvals = [];
+  app.handoffs.shift();
+  assert.equal(nextAction(app).create, true);
+  app.handoffs[0].lease_expired = true;
+  assert.equal(nextAction(app).item.hid, 11);
+  app.tab = 'handoffs';
+  assert.match(frame(app, theme({}, false), 90, 28).join('\n'), /claim expired/);
+  app.handoffs[0].status = 'done';
+  assert.equal(nextAction(app).create, true);
+});
+
+test('signature review shows the actual wallet and never returns its stored value', async () => {
+  const app = demoWorkspace();
+  const client = { getSecret: async () => null, primaryOctraWalletMeta: () => app.wallets[0] };
+  const review = await signatureReview(client, 'primary', 'hello');
+  assert.equal(review.address, app.wallets[0].address);
+  assert.equal(review.chain, 'octra-devnet');
+  assert.equal(findWallet(app.wallets, 'default'), app.wallets[0]);
+  assert.equal(findWallet(app.wallets, 'STUDIO'), app.wallets[1]);
+  client.getSecret = async () => ({ ...app.wallets[1], kind: 'wallet', value: 'dummy' });
+  assert.deepEqual(await signatureReview(client, 'studio', 'hi'), {
+    kind: 'sign', message: 'hi', wallet: 'studio', chain: 'base', address: app.wallets[1].address
+  });
+  client.getSecret = async () => ({ ...app.wallets[2], kind: 'wallet', value: '' });
+  await assert.rejects(signatureReview(client, 'treasury', 'hi'), /watch-only/);
+});
+
+test('a partial token report remains visible after leaving the notification', async () => {
+  const app = demoWorkspace();
+  app.tab = 'wallets';
+  app.cursor.wallets = 2;
+  app.demo = false;
+  let result = { tokens: [], unavailable_programs: ['one'] };
+  const ui = {
+    client: { getWalletTokens: async name => { assert.equal(name, 'treasury'); return result; } },
+    pick: async () => 'tokens', info() {}, busy() {}, notify() {}
+  };
+  const actions = createActions(app, ui);
+  const screen = () => frame(app, theme({}, false), 98, 30).join('\n');
+  await actions.activate();
+  assert.match(screen(), /Partial token balances/);
+  assert.doesNotMatch(screen(), /No tokens found/);
+  result = { tokens: [] };
+  await actions.activate();
+  assert.doesNotMatch(screen(), /Partial token balances/);
+  assert.match(screen(), /No tokens found/);
+});
+
+test('compute quote approvals render full 64-hex roots without truncation and default to cancel', () => {
+  const t = theme({ NO_COLOR: '' }, true);
+  const app = demoWorkspace();
+  const rootHex = 'ab'.repeat(32);
+  const p = {
+    id: 9,
+    kind: 'compute',
+    agent: 'codex',
+    wallet: 'octra',
+    chain: 'octra-devnet',
+    address: app.wallets[0].address,
+    status: 'pending',
+    reason: 'Run Qwen3-0.6B inference',
+    prepared: {
+      circle_id: 'octPreviewComputeCircleAddress00000000000000001',
+      method_name: 'infer',
+      params_json: '["hello"]',
+      graph_root: rootHex,
+      model_root: 'cd'.repeat(32),
+      program_root: 'ef'.repeat(32),
+      executor_root: '01'.repeat(32),
+      unit_price: '1',
+      fee_cap: '2000000000',
+      max_quote: '2000000000',
+      fuel_limit: 2000000000,
+      guest_bytes: 67108864,
+      memory_bytes: 1073741824,
+      max_output_bytes: 65536
+    }
+  };
+  const rows = reviewFields(p);
+  assert.equal(rows.find(([k]) => k === 'graph root')[1], rootHex);
+  assert.equal(rows.find(([k]) => k === 'fee cap')[1], '2000000000');
+  app.dialog = {
+    type: 'confirm', title: 'review compute quote', fields: rows, scroll: 0, index: 0,
+    options: [{ label: 'cancel' }, { label: 'sign quote and run', danger: true }]
+  };
+  for (const [w, h] of sizes.slice(1)) {
+    app.dialog.scroll = 0;
+    const screen = frame(app, t, w, h);
+    assert.ok(screen.length <= h && screen.every(line => width(line) <= w));
+    assert.match(screen.join('\n'), /\[cancel\]/);
+  }
+});

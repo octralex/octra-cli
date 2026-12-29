@@ -44,10 +44,29 @@ import {
   signSolanaWireTx,
   verifySecp256k1
 } from '../lib/chains.mjs';
+import {
+  buildModelPromptParams,
+  buildSignedComputeRead,
+  buildSignedResourceComputeParams,
+  computeDomainHash,
+  computeReadHash,
+  extractComputeText,
+  resourceComputeCertificateHash,
+  resourceComputeInputHash,
+  resourceComputeIntentHash,
+  resourceComputeRequestHash,
+  resourceComputeSelectionHash,
+  resourceComputeValidatorSetHash,
+  resourceComputeVoteHash,
+  resourceComputeVoteId,
+  verifyResourceComputeFinished,
+  verifyValidatorSetProof
+} from '../lib/compute.mjs';
 import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
 import * as sdk from '../index.mjs';
 import { parseIntent, tryParseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
+import { pkcs8FromRawEd25519, verifyEd25519 } from '../lib/crypto.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { parseMiniFlags } from '../lib/tui.mjs';
 import { executeReadOnlyChainCall, generateExternalWallet, importExternalWallet, normalizeChain } from '../lib/wallets.mjs';
@@ -260,7 +279,7 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.throws(() => parseIntent('do something completely unsupported'), /could not parse intent/);
 });
 
-test('session daemon and 21-tool MCP server enforce secret policies, wallet opacity, intents, and approval queue', async () => {
+test('session daemon and 22-tool MCP server enforce secret policies, wallet opacity, intents, compute quotes, and approval queue', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-test-'));
   const sockPath = path.join(tmpDir, 'session.sock');
   const privHex = '0x' + '00'.repeat(31) + '01';
@@ -325,14 +344,27 @@ test('session daemon and 21-tool MCP server enforce secret policies, wallet opac
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'cloud_wallet_propose_sign', arguments: { name: 'evm/treasury', message: 'Login to DEX', agent: 'claude', reason: 'Auth challenge' } } }) + '\n');
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'cloud_wallet_proposals', arguments: { status: 'pending' } } }) + '\n');
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call', params: { name: 'cloud_intent', arguments: { intent: 'status', agent: 'claude' } } }) + '\n');
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'cloud_circle_propose_compute', arguments: {
+      circle_id: fakeClient.circleId,
+      method_name: 'infer',
+      params: ['hello'],
+      graph_root: '11'.repeat(32),
+      model_root: '22'.repeat(32),
+      program_root: '33'.repeat(32),
+      executor_root: '44'.repeat(32),
+      unit_price: '1',
+      fee_cap: '2000000000',
+      agent: 'claude',
+      reason: 'Run onchain Qwen inference'
+    } } }) + '\n');
 
-    for (let i = 0; i < 40 && responses.length < 8; i++) {
+    for (let i = 0; i < 40 && responses.length < 9; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     mcp.kill();
-    assert.equal(responses.length, 8);
+    assert.equal(responses.length, 9);
     assert.equal(responses[0].result.serverInfo.name, 'octra');
-    assert.equal(responses[1].result.tools.length, 21);
+    assert.equal(responses[1].result.tools.length, 22);
     assert.match(responses[2].result.content[0].text, /0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf/);
     assert.equal(responses[3].result.isError, true);
     assert.match(responses[3].result.content[0].text, /access denied/);
@@ -342,12 +374,14 @@ test('session daemon and 21-tool MCP server enforce secret policies, wallet opac
     assert.match(responses[6].result.content[0].text, /Login to DEX/);
     assert.ok(!responses[6].result.content[0].text.includes(privHex));
     assert.match(responses[7].result.content[0].text, /Test Cloud/);
+    assert.match(responses[8].result.content[0].text, /pending_owner_approval/);
+    assert.match(responses[8].result.content[0].text, /"kind": "compute"/);
 
-    assert.equal((await pingSession(sockPath)).pending_approvals, 1);
+    assert.equal((await pingSession(sockPath)).pending_approvals, 2);
     const approved = await sessionCall('wallet_approve', { id: 1 }, sockPath);
     assert.equal(approved.proposal.status, 'executed');
     assert.equal(approved.proposal.result.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
-    assert.equal((await pingSession(sockPath)).pending_approvals, 0);
+    assert.equal((await pingSession(sockPath)).pending_approvals, 1);
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -366,7 +400,250 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   assert.match(b, /infra\/ops/);
   assert.match(b, /cloud_wallet_list/);
 
-  for (const sym of ['Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559', 'parseSolanaSecret', 'importExternalWallet', 'parseIntent', 'tryParseIntent', 'executeIntent', 'NETWORKS']) {
+  for (const sym of [
+    'Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559',
+    'parseSolanaSecret', 'importExternalWallet', 'parseIntent', 'tryParseIntent', 'executeIntent',
+    'NETWORKS', 'runResourceCompute', 'verifyResourceComputeFinished', 'verifyValidatorSetProof',
+    'resourceComputeIntentHash', 'resourceComputeSelectionHash', 'buildSignedResourceComputeParams'
+  ]) {
     assert.ok(sdk[sym], `missing SDK export ${sym}`);
   }
+});
+
+test('Resource Compute signing, 5-key offer_id selection, dual validator-set domains, quorum certificates, and tamper rejections', async () => {
+  const cryptoMod = await import('node:crypto');
+  const callerW = generateWallet();
+  const callerSigner = { address: callerW.address, pubB64: callerW.public_key, key: pkcs8FromRawEd25519(callerW.private_key) };
+  const circleId = generateWallet().address;
+  const graphRoot = '11'.repeat(32);
+  const modelRoot = '22'.repeat(32);
+  const programRoot = '33'.repeat(32);
+  const executorRoot = '44'.repeat(32);
+  const stateRoot = '55'.repeat(32);
+  const sessionId = '66'.repeat(32);
+  const challenge = '77'.repeat(32);
+  const offerId = '88'.repeat(32);
+  const evidenceRoot = '99'.repeat(32);
+  const score = 'aa'.repeat(32);
+  const traceRoot = 'bb'.repeat(32);
+
+  const vals = Array.from({ length: 4 }, () => {
+    const w = generateWallet();
+    return {
+      address: w.address,
+      pubkey: w.public_key,
+      key: pkcs8FromRawEd25519(w.private_key)
+    };
+  }).sort((a, b) => (a.address < b.address ? -1 : 1))
+    .map((v, i) => ({ ...v, weight: String((i + 1) * 1000000) }));
+  const totalWeight = vals.reduce((acc, v) => acc + BigInt(v.weight), 0n);
+  const quorumWeight = (totalWeight * 2n) / 3n + 1n;
+
+  const makeProof = (domain = 'octra:consensus_validator_set:v2', weighted = true, extra = {}) => {
+    const proof = {
+      version: 'octra-validator-set-proof-v4',
+      chain_id: 'octra-devnet-9871-cluster',
+      n: vals.length,
+      f: 1,
+      quorum: 3,
+      weighted,
+      ...(weighted ? { total_weight: totalWeight.toString(), quorum_weight: quorumWeight.toString() } : {}),
+      validators: vals.map((v) => weighted
+        ? { address: v.address, pubkey: v.pubkey, weight: v.weight }
+        : { address: v.address, pubkey: v.pubkey }),
+      ...extra
+    };
+    proof.validator_set_hash = resourceComputeValidatorSetHash(proof, null, domain).toString('hex');
+    return proof;
+  };
+
+  const proofV2 = makeProof('octra:consensus_validator_set:v2', true);
+  assert.equal(verifyValidatorSetProof(proofV2).validator_set_domain, 'octra:consensus_validator_set:v2');
+  const proofWeights = makeProof('octra:validator_set:weights', true);
+  assert.equal(verifyValidatorSetProof(proofWeights).validator_set_domain, 'octra:validator_set:weights');
+  const proofV1 = makeProof('octra:consensus_validator_set:v1', false);
+  assert.equal(verifyValidatorSetProof(proofV1).validator_set_domain, 'octra:consensus_validator_set:v1');
+  const proofMembers = makeProof('octra:validator_set:members', false);
+  assert.equal(verifyValidatorSetProof(proofMembers).validator_set_domain, 'octra:validator_set:members');
+
+  const reliefW = generateWallet();
+  const proofRelief = makeProof('octra:consensus_validator_set:v2', true, {
+    authors: { height: '100', validators: [{ address: reliefW.address, pubkey: reliefW.public_key, weight: '500' }] }
+  });
+  assert.equal(verifyValidatorSetProof(proofRelief).validator_set_hash, proofRelief.validator_set_hash);
+  assert.throws(() => verifyValidatorSetProof(proofV2, { expectedValidatorSetHash: '00'.repeat(32) }), /pinned trust anchor/);
+  assert.throws(() => verifyValidatorSetProof({
+    ...proofV2,
+    validators: [{ ...proofV2.validators[0], weight: '9'.repeat(80) }, ...proofV2.validators.slice(1)]
+  }), /weight digit limit/);
+
+  const baseIntent = {
+    chain_id: 'octra-devnet-9871-cluster',
+    circle_id: circleId,
+    model_epoch: 1000n,
+    model_state_root: stateRoot,
+    graph_root: graphRoot,
+    model_root: modelRoot,
+    program_root: programRoot,
+    executor_root: executorRoot,
+    caller: callerW.address,
+    caller_public_key: callerW.public_key,
+    session_id: sessionId,
+    sequence: 0n,
+    valid_until: 1064n,
+    fuel_limit: 2000000000,
+    guest_bytes: 67108864,
+    memory_bytes: 1073741824,
+    unit_price: 2n,
+    fee_cap: 4000000000n,
+    method_name: 'infer',
+    params_json: '["what is 2+2?"]',
+    max_output_bytes: 65536
+  };
+  const signed = buildSignedResourceComputeParams(baseIntent, callerSigner);
+  assert.equal(verifyEd25519(callerW.public_key, resourceComputeIntentHash(baseIntent), signed.params.caller_signature), true);
+  assert.throws(() => resourceComputeIntentHash({ ...baseIntent, fee_cap: 100n }), /fee limit/);
+  assert.throws(() => resourceComputeIntentHash({ ...baseIntent, guest_bytes: 70000 }), /pages/);
+  assert.throws(() => resourceComputeIntentHash({ ...baseIntent, valid_until: 999n }), /expiry/);
+
+  const readSigned = buildSignedComputeRead({
+    chain_id: baseIntent.chain_id,
+    node_id: vals[0].address,
+    caller: callerW.address,
+    public_key: callerW.public_key,
+    job_id: 'cc'.repeat(32),
+    epoch_id: 1001n,
+    expires_epoch: 1017n
+  }, callerSigner);
+  assert.equal(verifyEd25519(callerW.public_key, computeReadHash({ ...readSigned, public_key: callerW.public_key }), readSigned.caller_signature), true);
+  assert.throws(() => computeReadHash({ ...readSigned, public_key: callerW.public_key, expires_epoch: 1018n }), /scope refused/);
+
+  const members = vals.map((v) => ({
+    node_id: v.address,
+    graph_root: graphRoot,
+    model_root: modelRoot,
+    program_root: programRoot,
+    executor_root: executorRoot,
+    evidence_root: evidenceRoot,
+    score
+  }));
+  const sel5 = { offer_id: offerId, target_epoch: '1001', challenge, members, root: '' };
+  sel5.root = resourceComputeSelectionHash(sel5).toString('hex');
+  const sel4 = { target_epoch: '1001', challenge, members, root: '' };
+  sel4.root = resourceComputeSelectionHash(sel4).toString('hex');
+  assert.notEqual(sel5.root, sel4.root);
+  assert.throws(() => resourceComputeSelectionHash({ ...sel5, extra: 1 }), /selection fields differ/);
+
+  const buildFinished = (selection, proofObj, outputJson = '{"text":"4"}', fuelUsed = '500000') => {
+    const inputHash = resourceComputeInputHash(baseIntent.method_name, baseIntent.params_json).toString('hex');
+    const inputBytes = Buffer.byteLength(baseIntent.method_name, 'utf8') + Buffer.byteLength(baseIntent.params_json, 'utf8');
+    const request = {
+      chain_id: baseIntent.chain_id,
+      epoch_id: '1001',
+      expires_epoch: '1064',
+      validator_set_root: proofObj.validator_set_hash,
+      selection_root: selection.root,
+      circle_id: circleId,
+      state_root: stateRoot,
+      model_epoch: '1000',
+      model_state_root: stateRoot,
+      graph_root: graphRoot,
+      model_root: modelRoot,
+      program_root: programRoot,
+      executor_root: executorRoot,
+      caller: callerW.address,
+      session_id: sessionId,
+      sequence: '0',
+      input_hash: inputHash,
+      input_bytes: inputBytes,
+      max_output_bytes: baseIntent.max_output_bytes,
+      fuel_limit: baseIntent.fuel_limit,
+      guest_bytes: baseIntent.guest_bytes,
+      memory_bytes: baseIntent.memory_bytes,
+      unit_price: baseIntent.unit_price.toString(),
+      fee_cap: baseIntent.fee_cap.toString()
+    };
+    const requestId = resourceComputeRequestHash(request).toString('hex');
+    const outputBuf = Buffer.from(outputJson, 'utf8');
+    const outputHash = computeDomainHash('octra:resource_compute_output', outputBuf).toString('hex');
+    const chosen = vals.slice(1);
+    const votes = [];
+    const signers = [];
+    let signedWeight = 0n;
+    for (const v of chosen) {
+      const vote = {
+        request_id: requestId,
+        node_id: v.address,
+        output_hash: outputHash,
+        trace_root: traceRoot,
+        output_bytes: outputBuf.length,
+        steps: fuelUsed,
+        operations: '1000000',
+        signature: ''
+      };
+      const vh = resourceComputeVoteHash(vote);
+      vote.signature = cryptoMod.sign(null, vh, v.key).toString('base64');
+      votes.push(vote);
+      signers.push({ node_id: v.address, weight: v.weight, vote_id: resourceComputeVoteId(vote).toString('hex') });
+      signedWeight += BigInt(v.weight);
+    }
+    const certificate = {
+      request_id: requestId,
+      output_hash: outputHash,
+      trace_root: traceRoot,
+      output_bytes: outputBuf.length,
+      steps: fuelUsed,
+      operations: '1000000',
+      signed_weight: signedWeight.toString(),
+      signer_count: signers.length,
+      signers,
+      votes,
+      root: ''
+    };
+    certificate.root = resourceComputeCertificateHash(certificate).toString('hex');
+    const maxQ = baseIntent.unit_price * BigInt(baseIntent.fuel_limit);
+    const usedQ = baseIntent.unit_price * BigInt(fuelUsed);
+    return {
+      status: 'finished',
+      request,
+      selection,
+      certificate,
+      output_json: outputJson,
+      quote: { used: usedQ.toString(), unused: (maxQ - usedQ).toString() }
+    };
+  };
+
+  const ok5 = verifyResourceComputeFinished(buildFinished(sel5, proofV2), proofV2, baseIntent);
+  assert.equal(ok5.verified, true);
+  assert.equal(ok5.text, '4');
+  assert.equal(ok5.certificate.signer_count, 3);
+  assert.equal(ok5.selection.offer_id, offerId);
+  assert.equal(ok5.quote.used, '1000000');
+
+  const ok4 = verifyResourceComputeFinished(buildFinished(sel4, proofWeights), proofWeights, baseIntent);
+  assert.equal(ok4.verified, true);
+  assert.equal(ok4.selection.offer_id, null);
+
+  const tamperedOut = buildFinished(sel5, proofV2);
+  tamperedOut.output_json = '{"text":"5"}';
+  assert.throws(() => verifyResourceComputeFinished(tamperedOut, proofV2, baseIntent), /output binding/);
+
+  const tamperedSig = buildFinished(sel5, proofV2);
+  const badSigBuf = Buffer.from(tamperedSig.certificate.votes[0].signature, 'base64');
+  badSigBuf[0] ^= 0xff;
+  tamperedSig.certificate.votes[0].signature = badSigBuf.toString('base64');
+  assert.throws(() => verifyResourceComputeFinished(tamperedSig, proofV2, baseIntent), /vote signature refused/);
+
+  const tamperedQuote = buildFinished(sel5, proofV2);
+  tamperedQuote.quote.used = '1';
+  assert.throws(() => verifyResourceComputeFinished(tamperedQuote, proofV2, baseIntent), /quote differs/);
+
+  const lowQuorum = buildFinished(sel5, proofV2);
+  lowQuorum.certificate.votes.pop();
+  lowQuorum.certificate.signers.pop();
+  lowQuorum.certificate.signer_count = 2;
+  assert.throws(() => verifyResourceComputeFinished(lowQuorum, proofV2, baseIntent), /certificate fields differ/);
+
+  assert.equal(extractComputeText('{"choices":[{"message":{"content":"hi"}}]}'), 'hi');
+  assert.equal(buildModelPromptParams('hello "world"', '{"prompt":"{{prompt}}"}'), '{"prompt":"hello \\"world\\""}');
 });

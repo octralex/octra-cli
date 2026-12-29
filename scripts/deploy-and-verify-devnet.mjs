@@ -11,7 +11,7 @@ import { Rpc, Signer } from '../lib/rpc.mjs';
 import { saveLocalConfig } from '../lib/session.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const STATE_DIR = process.env.OCTRA_CLOUD_HOME || path.join(os.homedir(), '.octra-cloud');
+const STATE_DIR = process.env.OCTRA_HOME || process.env.OCTRA_CLOUD_HOME || path.join(os.homedir(), '.octra');
 const RPC_URL = process.env.OCTRA_CLOUD_RPC || 'https://devnet.octrascan.io/rpc';
 const WASM_PATH = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 const OWNER_WALLET_PATH = path.join(STATE_DIR, 'devnet-owner.wallet.json');
@@ -220,7 +220,7 @@ async function main() {
     handle: 'owner',
     owner_address: ownerWallet.address,
     password,
-    note: 'Private local devnet credentials (0600, never commit). Rotate anytime with: octra-cloud passwd'
+    note: 'Private local devnet credentials (0600, never commit). Rotate anytime with: octra passwd'
   }, null, 2) + '\n', { mode: 0o600 });
 
   const publicRecord = {

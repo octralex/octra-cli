@@ -316,7 +316,7 @@ test('session daemon and 21-tool MCP server enforce secret policies, wallet opac
     }
     mcp.kill();
     assert.equal(responses.length, 8);
-    assert.equal(responses[0].result.serverInfo.name, 'octracloud');
+    assert.equal(responses[0].result.serverInfo.name, 'octra');
     assert.equal(responses[1].result.tools.length, 21);
     assert.match(responses[2].result.content[0].text, /0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf/);
     assert.equal(responses[3].result.isError, true);

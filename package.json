@@ -1,7 +1,7 @@
 {
   "name": "octra-cli",
-  "version": "0.3.3",
-  "description": "Zero-dependency Octra CLI, JS SDK, and encrypted onchain agent workspace (Circles, shared memory, handoffs, Secrets Vault, and ETH/Solana wallets across claude, codex, kimi, and agy).",
+  "version": "0.3.4",
+  "description": "Zero-dependency Octra CLI, JS SDK, built-in wallet & intent engine, and encrypted onchain agent workspace (Circles, handoffs, Secrets Vault, and ETH/Solana wallets across claude, codex, kimi, and agy).",
   "type": "module",
   "license": "MIT",
   "main": "./index.mjs",
@@ -23,9 +23,7 @@
   },
   "bin": {
     "octra-cli": "cli/cloud.mjs",
-    "octra": "cli/cloud.mjs",
-    "octracloud": "cli/cloud.mjs",
-    "octra-cloud": "cli/cloud.mjs"
+    "octra": "cli/cloud.mjs"
   },
   "files": [
     "LICENSE",

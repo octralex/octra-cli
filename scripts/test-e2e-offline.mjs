@@ -411,7 +411,7 @@ test('custom RPC network validation rejects mismatched, empty, or unreachable ch
     let reached = false;
     t.mock.method(readline, 'createInterface', () => ({ close() {}, question(_, cb) { cb(''); } }));
     t.mock.method(console, 'log', (line) => {
-      if (String(line).includes('Fund Your Octra Cloud Wallet')) {
+      if (String(line).includes('Fund Your Octra Wallet')) {
         reached = true;
         throw stop;
       }
@@ -711,7 +711,7 @@ test('rollover rejects incomplete read_only metadata, recovers late-confirmed se
     try { await client.rollover(wasmPath); } catch (e) { err = e; }
     assert.ok(err);
     assert.ok(!err.message.includes('https://override.invalid'));
-    const cmd = err.message.match(/"octracloud (set-read-only [^"]+)"/)?.[1];
+    const cmd = err.message.match(/"octra (set-read-only [^"]+)"/)?.[1];
     assert.ok(cmd && cmd.includes(`--circle ${childId}`) && cmd.includes('--rpc <original-rpc>'));
 
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-recover-'));

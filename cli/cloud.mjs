@@ -71,8 +71,9 @@ function printOut(data, asJson = false) {
   }
 }
 
-async function resolvePassword(opts, promptLabel = 'Cloud password: ') {
+async function resolvePassword(opts, promptLabel = 'Workspace password: ') {
   if (typeof opts.password === 'string' && opts.password) return opts.password;
+  if (process.env.OCTRA_PASSWORD) return process.env.OCTRA_PASSWORD;
   if (process.env.OCTRA_CLOUD_PASSWORD) return process.env.OCTRA_CLOUD_PASSWORD;
   return promptPassword(promptLabel);
 }
@@ -87,7 +88,7 @@ function loadWalletOpt(opts) {
 function resolveTarget(opts) {
   const cfg = loadLocalConfig();
   let netName = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
-  let rpcUrl = opts.rpc || process.env.OCTRA_CLOUD_RPC || '';
+  let rpcUrl = opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '';
   if (!rpcUrl && netName) {
     rpcUrl = resolveNetwork({ network: netName }).rpc_url;
   }
@@ -98,7 +99,7 @@ function resolveTarget(opts) {
     netName = cfg.network || (rpcUrl.includes('octra.network') ? 'mainnet' : 'devnet');
   }
   const net = resolveNetwork({ network: netName, rpcUrl });
-  const circleId = opts.circle || process.env.OCTRA_CLOUD_CIRCLE || cfg.circle_id || '';
+  const circleId = opts.circle || process.env.OCTRA_CIRCLE || process.env.OCTRA_CLOUD_CIRCLE || cfg.circle_id || '';
   const handle = opts.handle || cfg.handle || '';
   return { cfg, network: netName, rpcUrl, net, circleId, handle };
 }
@@ -106,7 +107,7 @@ function resolveTarget(opts) {
 async function getUnlockedClient(opts) {
   const { rpcUrl, circleId, handle } = resolveTarget(opts);
   if (!CIRCLE_RE.test(circleId)) {
-    throw new Error('no circle configured (run "octracloud init" or "octracloud join --circle <oct...>")');
+    throw new Error('no circle configured (run "octra init" or "octra join --circle <oct...>")');
   }
   const wallet = loadWalletOpt(opts);
   const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts);
@@ -140,18 +141,18 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK)
 }
 
 function showHelp() {
-  console.log(`octra: zero-dependency Octra CLI, SDK, and private onchain agent workspace (aliases: octra, octracloud)
+  console.log(`octra: zero-dependency Octra CLI, JS SDK, wallet & intent engine, and encrypted onchain agent workspace
 
 getting started:
   octra                                               Run first-time setup wizard, or open arrow-key terminal TUI
-  octra init [--devnet | --mainnet]                   Interactive onboarding: wallet, funding, deploy, agent setup
-  octra privacy                                       Explain onchain workflow and encryption guarantees
+  octra init [--devnet | --mainnet]                   Guided onboarding: wallet, funding, Circle deploy, agent setup
+  octra privacy                                       Explain workflow, intents, and E2E3 encryption guarantees
   octra deploy --wallet <json> [--devnet|--mainnet] [--name "..."] [--handle owner]
   octra join --circle <oct...> [--devnet|--mainnet] [--handle owner]
   octra unlock [--ttl 1800]                           Unlock into in-memory 0600 UNIX-socket daemon
   octra lock                                          Immediately lock daemon and wipe RAM keys
   octra status [--json]                               Show circle state, key epoch, balance, and subs
-  octra balance                                       Check operating Octra wallet balance
+  octra balance                                       Check built-in Octra wallet balance
   octra withdraw <oct...> --amount <oct>              Withdraw OCT back to a self-custody wallet
 
 intents (natural language across Octra, Circles, handoffs & cross-chain):
@@ -167,50 +168,49 @@ circles & cross-chain RPC:
   octra chain call --chain <id> --method <rpc> [--params '[...]'] [--wallet <name>]
 
 subscriptions (claude, codex, kimi, agy):
-  octracloud subs [--json]                            Check auth & wiring for all 4 agent subscriptions
-  octracloud connect [claude|codex|kimi|agy|all] [--login] [--skip-login]
-  octracloud disconnect [claude|codex|kimi|agy|all]
+  octra subs [--json]                                 Check auth & wiring for all 4 agent subscriptions
+  octra connect [claude|codex|kimi|agy|all] [--login] [--skip-login]
+  octra disconnect [claude|codex|kimi|agy|all]
 
 shared contexts (E2E3 encrypted + CAS revisioned):
-  octracloud ctx ls [--all]
-  octracloud ctx get <slot|cid> [--raw]
-  octracloud ctx put <slot> (--body "..." | --file <path>) [--title "..."] [--tags "a,b"] [--agent <id>] [--rev N] [--pin]
-  octracloud ctx rm <slot>
+  octra ctx ls [--all]
+  octra ctx get <slot|cid> [--raw]
+  octra ctx put <slot> (--body "..." | --file <path>) [--title "..."] [--tags "a,b"] [--agent <id>] [--rev N] [--pin]
+  octra ctx rm <slot>
 
 cross-agent handoffs (E2E3 encrypted + epoch leases):
-  octracloud handoff ls [--status open|claimed|done|all] [--to <agent>]
-  octracloud handoff show <hid>
-  octracloud handoff new --title "..." [--from <agent>] [--to <agent|any>] [--summary "..."] [--body "..."] [--next "a|b"] [--refs "x,y"] [--ctx <slot>] [--priority normal]
-  octracloud handoff claim <hid> [--lease 300] [--agent <id>] [--note "..."]
-  octracloud handoff note <hid> --body "..." [--agent <id>]
-  octracloud handoff done|release|cancel <hid> [--summary "..."] [--body "..."] [--agent <id>]
+  octra handoff ls [--status open|claimed|done|all] [--to <agent>]
+  octra handoff show <hid>
+  octra handoff new --title "..." [--from <agent>] [--to <agent|any>] [--summary "..."] [--body "..."] [--next "a|b"] [--refs "x,y"] [--ctx <slot>] [--priority normal]
+  octra handoff claim <hid> [--lease 300] [--agent <id>] [--note "..."]
+  octra handoff note <hid> --body "..." [--agent <id>]
+  octra handoff done|release|cancel <hid> [--summary "..."] [--body "..."] [--agent <id>]
 
-secrets & external chain wallets (HKDF subkey + policy-gated):
-  octracloud secret ls [--kind all|secret|env|wallet|ssh_key]
-  octracloud secret set <name> [--kind secret|env|ssh_key] [--policy owner-only|env-only|agent-readable] [--desc "..."] [--value "..." | --file <path>]
-  octracloud secret get <name> [--raw]
-  octracloud secret rm <name>
-  octracloud exec --secret <name1,name2> -- <cmd...>  Inject decrypted secret(s) into subprocess env in RAM
-  octracloud wallet ls                                List stored external wallets (public addresses + signer flag)
-  octracloud wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."]
-  octracloud wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>]
-  octracloud wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>]
-  octracloud wallet balance <name>                    Query live native balance on external chain RPC
-  octracloud wallet tokens <name> [--tokens 0x...,]   Query SPL (Solana) or ERC-20 (EVM) token balances
-  octracloud wallet send <name|octra> --to <addr|name> [--amount <amt>] [--method <m> --params '[...]'] [--data 0x...] [--yes]
-  octracloud wallet sign <name> --message "..."       Sign off-chain EIP-191 or Solana Ed25519 message
-  octracloud wallet proposals [--status pending|all]  List cross-chain tx/sign proposals from agents
-  octracloud wallet approve|reject <id>               Approve (sign & broadcast) or reject a pending proposal
-  octracloud chain call --chain <id> --method <rpc> [--params '[...]'] [--wallet <name>]
+secrets & multi-chain wallets (HKDF subkey + policy-gated):
+  octra secret ls [--kind all|secret|env|wallet|ssh_key]
+  octra secret set <name> [--kind secret|env|ssh_key] [--policy owner-only|env-only|agent-readable] [--desc "..."] [--value "..." | --file <path>]
+  octra secret get <name> [--raw]
+  octra secret rm <name>
+  octra exec --secret <name1,name2> -- <cmd...>       Inject decrypted secret(s) into subprocess env in RAM
+  octra wallet ls                                     List built-in octra + stored external wallets
+  octra wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."]
+  octra wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>]
+  octra wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>]
+  octra wallet balance <octra|name>                   Query live native balance on Octra or external chain RPC
+  octra wallet tokens <name> [--tokens 0x...,]        Query SPL (Solana) or ERC-20 (EVM) token balances
+  octra wallet send <octra|name> --to <addr|name> [--amount <amt>] [--method <m> --params '[...]'] [--data 0x...] [--yes]
+  octra wallet sign <octra|name> --message "..."      Sign Octra Ed25519, EVM EIP-191, or Solana Ed25519 message
+  octra wallet proposals [--status pending|all]       List pending/executed tx & signature proposals from agents
+  octra wallet approve|reject <id>                    Approve (sign & broadcast) or reject a pending proposal
 
-agent launcher (injects decrypted cloud context + live MCP/CLI access):
-  octracloud run <claude|codex|kimi|agy> [--handoff <hid>] [--ctx <slot1,slot2>] [--claim] [--print] [--prompt "..."]
+agent launcher (injects decrypted context + 21 live MCP tools):
+  octra run <claude|codex|kimi|agy> [--handoff <hid>] [--ctx <slot1,slot2>] [--claim] [--print] [--prompt "..."]
 
 security & admin:
-  octracloud wallet-new [--out <path>]                Generate a new Ed25519 Octra wallet
-  octracloud members | member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]
-  octracloud passwd | rotate-key [--revoke <oct...>] | upgrade [--wasm <path>] | rollover [--wasm <path>] | set-read-only on|off
-  octracloud mcp-server                               Run zero-dependency MCP stdio server
+  octra wallet-new [--out <path>]                     Generate a new Ed25519 Octra wallet
+  octra members | member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]
+  octra passwd | rotate-key [--revoke <oct...>] | upgrade [--wasm <path>] | rollover [--wasm <path>] | set-read-only on|off
+  octra mcp-server                                    Run zero-dependency MCP stdio server (21 tools)
 
 networks: --devnet (https://devnet.octrascan.io/rpc) | --mainnet (https://octra.network/rpc) | --rpc <url>`);
 }
@@ -309,13 +309,13 @@ async function main() {
 
   if (cmd === 'deploy') {
     const wallet = loadWalletOpt(opts);
-    if (!wallet) throw new Error('--wallet <file.json> required to deploy (or run "octracloud init" for guided setup)');
+    if (!wallet) throw new Error('--wallet <file.json> required to deploy (or run "octra init" for guided setup)');
     const { network, rpcUrl, net } = resolveTarget(opts);
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
-    const password = await resolvePassword(opts, 'Set new cloud password (12+ chars): ');
-    if (!opts.password && !process.env.OCTRA_CLOUD_PASSWORD && process.stdin.isTTY) {
-      const confirm = await promptPassword('Confirm cloud password: ');
+    const password = await resolvePassword(opts, 'Set new workspace password (12+ chars): ');
+    if (!opts.password && !process.env.OCTRA_PASSWORD && !process.env.OCTRA_CLOUD_PASSWORD && process.stdin.isTTY) {
+      const confirm = await promptPassword('Confirm workspace password: ');
       if (confirm !== password) throw new Error('passwords do not match');
     }
     const deployed = await AgentCloudClient.deployNew({
@@ -323,8 +323,8 @@ async function main() {
       wallet,
       wasmPath,
       password,
-      name: opts.name || 'Octra Private Agent Cloud',
-      description: opts.desc || 'Private E2E encrypted context, handoff, secrets, and wallet cloud',
+      name: opts.name || 'Octra Workspace',
+      description: opts.desc || 'Encrypted Octra Circle for intents, shared memory, handoffs, secrets, and multi-chain wallets',
       handle: opts.handle || 'owner',
       ownerLabel: opts.label || 'owner'
     });
@@ -364,7 +364,7 @@ async function main() {
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const handle = opts.handle || '';
     const wallet = loadWalletOpt(opts);
-    const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Cloud password: ');
+    const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Workspace password: ');
     const client = await AgentCloudClient.unlock({ rpcUrl, circleId, password, wallet, handle });
     const st = await client.getStatus();
     const cfg = loadLocalConfig();
@@ -431,7 +431,7 @@ async function main() {
         await verifyRpcNetwork(new Rpc(rpcUrl), net);
       }
       await seedStarterContexts(client, {
-        cloudName: cfg.cloud_name || 'My Private Agent Cloud',
+        cloudName: cfg.cloud_name || 'My Octra Workspace',
         handle: cfg.handle || client.handle || 'owner',
         networkId: network,
         circleId: client.circleId
@@ -451,7 +451,7 @@ async function main() {
     return;
   }
 
-  const useDirect = Boolean(opts.wallet || opts.password || process.env.OCTRA_CLOUD_PASSWORD);
+  const useDirect = Boolean(opts.wallet || opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD);
   const activeSock = !useDirect ? await pingSession() : null;
 
   const callOp = async (op, params, fallbackFn) => {
@@ -539,7 +539,7 @@ async function main() {
   if (cmd === 'withdraw') {
     const to = pos[1];
     if (!to || (!opts.amount && !opts['amount-raw'])) {
-      throw new Error('usage: octracloud withdraw <oct_addr> --amount <oct>');
+      throw new Error('usage: octra withdraw <oct_addr> --amount <oct>');
     }
     const isRaw = opts['amount-raw'] !== undefined;
     const amt = isRaw ? opts['amount-raw'] : opts.amount;
@@ -559,7 +559,7 @@ async function main() {
     }
     if (sub === 'get' || sub === 'show') {
       const slot = pos[2];
-      if (!slot) throw new Error('usage: octracloud ctx get <slot|cid>');
+      if (!slot) throw new Error('usage: octra ctx get <slot|cid>');
       const res = await callOp('ctx_get', { slot }, (c) => c.getContext(slot));
       if (!res) { printOut(null, true); process.exitCode = 1; return; }
       if (opts.raw) { process.stdout.write(res.body + '\n'); return; }
@@ -568,7 +568,7 @@ async function main() {
     }
     if (sub === 'put') {
       const slot = pos[2];
-      if (!slot) throw new Error('usage: octracloud ctx put <slot> (--body "..." | --file <path>)');
+      if (!slot) throw new Error('usage: octra ctx put <slot> (--body "..." | --file <path>)');
       const body = opts.file ? fs.readFileSync(opts.file, 'utf8') : (opts.body ?? '');
       if (!body) throw new Error('provide --body "..." or --file <path>');
       const params = {
@@ -608,7 +608,7 @@ async function main() {
     }
     if (sub === 'show' || sub === 'get') {
       const hid = Number(pos[2]);
-      if (!hid) throw new Error('usage: octracloud handoff show <hid>');
+      if (!hid) throw new Error('usage: octra handoff show <hid>');
       const res = await callOp('handoff_get', { hid, includeNotes: true }, (c) => c.getHandoff(hid, true));
       printOut(res, true);
       return;
@@ -671,7 +671,7 @@ async function main() {
     }
     if (sub === 'set' || sub === 'put') {
       const name = pos[2];
-      if (!name) throw new Error('usage: octracloud secret set <name> [--kind secret|env|ssh_key] [--policy owner-only|env-only|agent-readable] [--value "..." | --file <path>]');
+      if (!name) throw new Error('usage: octra secret set <name> [--kind secret|env|ssh_key] [--policy owner-only|env-only|agent-readable] [--value "..." | --file <path>]');
       let value = '';
       let envObj = null;
       if (opts.file) {
@@ -706,7 +706,7 @@ async function main() {
     }
     if (sub === 'get' || sub === 'show') {
       const name = pos[2];
-      if (!name) throw new Error('usage: octracloud secret get <name>');
+      if (!name) throw new Error('usage: octra secret get <name>');
       const callerRole = opts['as-agent'] ? 'agent' : 'owner';
       const res = await callOp('secret_get', { name, callerRole }, (c) => c.getSecret(name, { callerRole }));
       if (!res) { printOut(null, true); process.exitCode = 1; return; }
@@ -740,7 +740,7 @@ async function main() {
     const names = String(opts.secret || '').split(',').map((s) => s.trim()).filter(Boolean);
     const execArgs = passthrough.length ? passthrough : pos.slice(1);
     if (!names.length || !execArgs.length) {
-      throw new Error('usage: octracloud exec --secret <name1,name2> -- <command...>');
+      throw new Error('usage: octra exec --secret <name1,name2> -- <command...>');
     }
     const injected = { ...process.env };
     for (const name of names) {
@@ -772,7 +772,7 @@ async function main() {
     if (sub === 'new') {
       const name = pos[2];
       const chain = opts.chain || 'octra';
-      if (!name) throw new Error('usage: octracloud wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."] [--force]');
+      if (!name) throw new Error('usage: octra wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."] [--force]');
       const params = {
         name,
         chain,
@@ -788,7 +788,7 @@ async function main() {
     if (sub === 'import') {
       const name = pos[2];
       if (!name || !opts.chain) {
-        throw new Error('usage: octracloud wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>] [--rpc <url>] [--force]');
+        throw new Error('usage: octra wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>] [--rpc <url>] [--force]');
       }
       let secretInput = '';
       if (opts.file) secretInput = fs.readFileSync(opts.file, 'utf8').trim();
@@ -810,7 +810,7 @@ async function main() {
     if (sub === 'add') {
       const name = pos[2];
       if (!name || !opts.chain || !opts.address) {
-        throw new Error('usage: octracloud wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>] [--force]');
+        throw new Error('usage: octra wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>] [--force]');
       }
       if (opts.key !== undefined && opts.key !== true && !opts['watch-only']) {
         const params = {
@@ -841,14 +841,14 @@ async function main() {
     }
     if (sub === 'balance' || sub === 'bal') {
       const name = pos[2];
-      if (!name) throw new Error('usage: octracloud wallet balance <name>');
+      if (!name) throw new Error('usage: octra wallet balance <octra|name>');
       const res = await callOp('wallet_balance', { name }, (c) => c.getWalletBalance(name));
       printOut(res, true);
       return;
     }
     if (sub === 'tokens') {
       const name = pos[2];
-      if (!name) throw new Error('usage: octracloud wallet tokens <name> [--tokens 0x...,0x...]');
+      if (!name) throw new Error('usage: octra wallet tokens <name> [--tokens 0x...,0x...]');
       const tokens = opts.tokens ? String(opts.tokens).split(',').map((s) => s.trim()).filter(Boolean) : [];
       const res = await callOp('wallet_tokens', { name, tokens }, (c) => c.getWalletTokens(name, tokens));
       printOut(res, true);
@@ -862,16 +862,16 @@ async function main() {
     }
     if (sub === 'approve') {
       const id = Number(pos[2]);
-      if (!id) throw new Error('usage: octracloud wallet approve <proposal_id>');
-      if (!activeSock) throw new Error('session daemon is locked (run "octracloud unlock" first)');
+      if (!id) throw new Error('usage: octra wallet approve <proposal_id>');
+      if (!activeSock) throw new Error('session daemon is locked (run "octra unlock" first)');
       const res = await sessionCall('wallet_approve', { id });
       printOut(res, true);
       return;
     }
     if (sub === 'reject') {
       const id = Number(pos[2]);
-      if (!id) throw new Error('usage: octracloud wallet reject <proposal_id> [--reason "..."]');
-      if (!activeSock) throw new Error('session daemon is locked (run "octracloud unlock" first)');
+      if (!id) throw new Error('usage: octra wallet reject <proposal_id> [--reason "..."]');
+      if (!activeSock) throw new Error('session daemon is locked (run "octra unlock" first)');
       const res = await sessionCall('wallet_reject', { id, reason: opts.reason || 'rejected by owner' });
       printOut(res, true);
       return;
@@ -904,7 +904,7 @@ async function main() {
     if (sub === 'sign') {
       const name = pos[2];
       const message = opts.message || pos.slice(3).join(' ');
-      if (!name || !message) throw new Error('usage: octracloud wallet sign <name> --message "..."');
+      if (!name || !message) throw new Error('usage: octra wallet sign <octra|name> --message "..."');
       const client = await getUnlockedClient(opts);
       const res = await client.signWalletMessage(name, message);
       printOut(res, true);
@@ -951,7 +951,7 @@ async function main() {
     const sub = pos[1];
     if (sub === 'call') {
       const method = opts.method || pos[2];
-      if (!method) throw new Error('usage: octracloud chain call --chain <id> --method <rpc_method> [--params \'[...]\'] [--wallet <name>]');
+      if (!method) throw new Error('usage: octra chain call --chain <id> --method <rpc_method> [--params \'[...]\'] [--wallet <name>]');
       const params = opts.params ? JSON.parse(opts.params) : [];
       const req = { chain: opts.chain || '', wallet: opts.wallet || '', rpcUrl: opts.rpc || '', method, params };
       const res = await callOp('chain_call', req, (c) => c.callChain(req));
@@ -963,7 +963,7 @@ async function main() {
 
   if (cmd === 'run') {
     const agentId = pos[1];
-    if (!AGENT_IDS.includes(agentId)) throw new Error(`usage: octracloud run <${AGENT_IDS.join('|')}> [options]`);
+    if (!AGENT_IDS.includes(agentId)) throw new Error(`usage: octra run <${AGENT_IDS.join('|')}> [options]`);
     const client = activeSock ? null : await getUnlockedClient(opts);
     const res = await launchAgent(agentId, {
       client,
@@ -1001,12 +1001,12 @@ async function main() {
       printOut(res, true);
       return;
     }
-    throw new Error('usage: octracloud member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]');
+    throw new Error('usage: octra member add <oct...> [--role 0|1] [--pubkey <b64>] [--label "..."]');
   }
 
   if (cmd === 'passwd') {
     const client = await getUnlockedClient(opts);
-    const nextPw = opts['new-password'] || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('New cloud password (12+ chars): ');
+    const nextPw = opts['new-password'] || process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('New workspace password (12+ chars): ');
     const res = await client.changePassword(nextPw);
     printOut(res, true);
     return;
@@ -1029,7 +1029,7 @@ async function main() {
   if (cmd === 'set-read-only') {
     const mode = String(pos[1] || '').toLowerCase();
     if (!['on', 'off', 'true', 'false', '1', '0'].includes(mode)) {
-      throw new Error('usage: octracloud set-read-only on|off [--circle <oct...>]');
+      throw new Error('usage: octra set-read-only on|off [--circle <oct...>]');
     }
     const flag = mode === 'on' || mode === 'true' || mode === '1';
     const client = await getUnlockedClient(opts);
@@ -1049,7 +1049,7 @@ async function main() {
     return;
   }
 
-  throw new Error(`unknown command: ${cmd} (run "octracloud help")`);
+  throw new Error(`unknown command: ${cmd} (run "octra help")`);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(__file)) {

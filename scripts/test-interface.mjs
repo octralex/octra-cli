@@ -16,11 +16,12 @@ import { AgentCloudClient } from '../lib/client.mjs';
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'octui-'));
 process.env.OCTRA_HOME = home;
 process.env.OCTRA_SOCK = path.join(home, 'ui.sock');
-const { demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, reviewFields, sections } = await import('../lib/workspace.mjs');
+const { demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, relatedRequests, reviewFields, sections } = await import('../lib/workspace.mjs');
 const { createActions } = await import('../lib/actions.mjs');
 const { frame } = await import('../lib/views.mjs');
 const { sessionCall, startSessionServer } = await import('../lib/session.mjs');
-const { renderOctraEmblem } = await import('../lib/portal.mjs');
+const { portalFrame, renderOctraEmblem } = await import('../lib/portal.mjs');
+const { circleMark, ringMotion, RING_FRAMES, RING_INTERVAL } = await import('../lib/ring.mjs');
 const cli = fileURLToPath(new URL('../cli/cloud.mjs', import.meta.url));
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 
@@ -28,17 +29,21 @@ const modes = [
   { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
   { TERM: 'xterm-256color', COLORFGBG: '0;15' },
   { TERM: 'vt100' },
+  { COLORTERM: 'truecolor', OCTRA_THEME: 'light' },
+  { COLORTERM: 'truecolor', OCTRA_THEME: 'dark' },
+  { TERM: 'xterm-256color', OCTRA_THEME: 'terminal', COLORFGBG: '0;15' },
+  { COLORTERM: 'truecolor', OCTRA_ASCII: '1' },
   { NO_COLOR: '1' },
   { NO_COLOR: '', OCTRA_ASCII: '1', OCTRA_REDUCED_MOTION: '1' },
   { TERM: 'dumb' }
 ];
 const sizes = [[14, 5], [20, 7], [23, 8], [31, 10], [39, 13], [47, 16], [59, 18], [69, 21],
-  [74, 22], [79, 24], [85, 25], [99, 30], [119, 36], [179, 55]];
+  [74, 22], [79, 24], [85, 25], [99, 30], [119, 36], [145, 38], [179, 55], [245, 67]];
 
 test('responsive frames fit every row and column with color, no color, light and ASCII', () => {
   const app = demoWorkspace('0.3.6');
   for (const env of modes) {
-    const t = theme(env, true);
+    const t = theme(env, true, true);
     for (const [w, h] of sizes) {
       for (const tab of sections) {
         app.tab = tab;
@@ -135,6 +140,7 @@ test('small reviews can be paged through to the final byte, with cancel selected
     let screen = frame(app, t, w, h).join('\n');
     assert.match(screen, /\[cancel\]/);
     assert.equal(app.dialog.index, 0);
+    assert.match(screen, /preview|demo/);
     app.dialog.scroll = app.dialog.maxScroll;
     screen = frame(app, t, w, h).join('\n');
     assert.ok(screen.includes('fee') || screen.includes('fe\ne'));
@@ -536,4 +542,218 @@ test('compute quote approvals render full 64-hex roots without truncation and de
     assert.ok(screen.length <= h && screen.every(line => width(line) <= w));
     assert.match(screen.join('\n'), /\[cancel\]/);
   }
+});
+
+test('the Octra surface is local to the full screen and adapts to terminal color depth', () => {
+  const rgb = { COLORTERM: 'truecolor', COLORFGBG: '0;15' };
+  const t = theme(rgb, true, true);
+  assert.match(t.surface, /48;2;0;0;219m/);
+  assert.match(t.focus(t.muted('selected')), /38;2;0;0;219;48;2;255;255;0mselected/);
+  assert.match(theme({ TERM: 'xterm-256color' }, true, true).surface, /48;5;20m/);
+  assert.match(theme({ TERM: 'vt100' }, true, true).surface, /;44m/);
+  assert.match(theme({ ...rgb, OCTRA_THEME: 'light' }, true, true).surface, /48;2;255;255;255m/);
+  for (const OCTRA_THEME of ['dark', 'terminal']) assert.equal(theme({ ...rgb, OCTRA_THEME }, true, true).surface, '');
+  assert.equal(theme(rgb, true).surface, '');
+  assert.equal(theme(rgb, false, true).surface, '');
+  const mono = theme({ ...rgb, NO_COLOR: '1' }, true, true);
+  assert.equal(mono.surface, '');
+  assert.equal(mono.active('agents'), '[agents]');
+});
+
+test('the painter fills blank cells, resets inline selections and retains incremental redraws', () => {
+  let bytes = '';
+  const t = theme({ COLORTERM: 'truecolor' }, true, true);
+  const paint = createPainter({ write(data) { bytes += data; } }, t);
+  const rows = [t.focus('1 home') + '  2 agents', '', 'x' + CURSOR];
+  paint(rows, 25, 3);
+  assert.ok(bytes.includes('1 home' + t.surface + '  2 agents'));
+  assert.ok(bytes.includes(t.surface + ' '.repeat(25)));
+  assert.ok(!bytes.includes(t.reset));
+  assert.match(bytes, /\x1b\[3;2H\x1b\[\?25h/);
+  bytes = '';
+  paint(rows, 25, 3);
+  assert.equal(bytes, '');
+  paint(['', '', rows[2]], 25, 3);
+  assert.ok(bytes.includes(t.surface + ' '.repeat(25)));
+  assert.doesNotMatch(bytes, /\x1b\[2;1H/);
+});
+
+test('setup choices and the masked unlock field fit at every tested size and palette', () => {
+  for (const env of modes) {
+    const t = theme(env, true, true);
+    for (const [w, h] of sizes) {
+      const state = { version: '0.3.7', network: 'devnet', workspace: 'workspace'.repeat(8),
+        circleId: 'oct' + 'x'.repeat(50), field: field('private-sample'.repeat(6)) };
+      for (const mode of ['setup', 'unlock']) {
+        const lines = portalFrame({ ...state, mode, choice: 2 }, t, w, h);
+        const output = lines.join('\n');
+        assert.ok(lines.length <= h && lines.every(line => width(line) <= w), mode + ' ' + w + 'x' + h);
+        if (!t.depth) assert.doesNotMatch(output, /\x1b/);
+        if (t.ascii) assert.doesNotMatch(plain(output), /[^\x00-\x7f]/);
+        if (w < 20 || h < 7) continue;
+        if (mode === 'setup') {
+          assert.ok(plain(output).includes('explore offline'));
+          assert.ok(plain(output).includes(t.arrow));
+        } else {
+          assert.doesNotMatch(output, /private|sample/);
+          assert.ok(output.includes(t.mask));
+          assert.equal(output.split(CURSOR).length, 2);
+        }
+      }
+    }
+  }
+});
+
+test('the header keeps critical state and exposes additional context at wider sizes', () => {
+  const t = theme({ COLORTERM: 'truecolor' }, true, true);
+  const app = demoWorkspace();
+  const output = w => plain(frame(app, t, w, 24).join('\n'));
+  assert.match(output(79), /1 home.*2 agents.*3 handoffs.*4 memory.*5 wallets.*6 secrets.*7 approvals \(1\)/);
+  const mono = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  assert.match(frame(app, mono, 79, 24).join('\n'), /\[1 home\].*7 approvals/);
+  assert.match(output(79), /devnet.*offline preview/);
+  assert.match(output(79), /1 request to review/);
+  assert.match(output(245), /claude code.*codex.*kimi.*antigravity/);
+  app.demo = false;
+  app.activeAgent = 'onchain';
+  app.session = { ttl_remaining_sec: 950 };
+  app.status.meta = { key_epoch: 2 };
+  assert.match(output(245), /devnet.*personal.*ep2.*@onchain.*16m/);
+});
+
+test('agent and wallet shortcuts select only relevant pending requests', () => {
+  const app = demoWorkspace();
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  const ids = () => relatedRequests(app).map(p => p.id);
+  app.tab = 'agents';
+  assert.deepEqual(ids(), []);
+  app.cursor.agents = 1;
+  assert.deepEqual(ids(), [8]);
+  const screen = frame(app, t, 105, 30).join('\n');
+  assert.match(screen, /a approvals/);
+  assert.match(screen, /MCP . 22 tools/);
+  app.tab = 'wallets';
+  assert.deepEqual(ids(), [8]);
+  app.cursor.wallets = 1;
+  assert.deepEqual(ids(), []);
+  assert.doesNotMatch(frame(app, t, 105, 30).join('\n'), /a approvals/);
+  app.approvals[1].status = 'pending';
+  assert.deepEqual(ids(), [7]);
+  app.wallets[1].locked = true;
+  assert.deepEqual(ids(), []);
+});
+
+test('the rotating Octra ring stays upright and inside a fixed box for a complete turn', () => {
+  assert.equal(2 * RING_FRAMES * RING_INTERVAL, 3200);
+  for (const env of modes) {
+    const t = theme(env, true, true);
+    for (const h of [4, 9, 19]) {
+      const occupied = rows => rows.map(plain).map(line => line.replaceAll(' ', '').length);
+      const front = circleMark(t, h);
+      const side = circleMark(t, h, RING_FRAMES / 2);
+      assert.ok(Math.max(...occupied(side)) < Math.max(...occupied(front)));
+      assert.ok(occupied(side).every(n => n > 0));
+      for (let i = 0; i < RING_FRAMES; i++) {
+        const rows = circleMark(t, h, i);
+        assert.equal(rows.length, h);
+        assert.ok(rows.every(line => width(line) === h * 2));
+        if (!t.depth) assert.doesNotMatch(rows.join(''), /\x1b/);
+        if (t.ascii) assert.doesNotMatch(plain(rows.join('')), /[^\x00-\x7f]/);
+      }
+      assert.deepEqual(circleMark(t, h, RING_FRAMES), front);
+    }
+  }
+});
+
+test('setup and unlock position the ring inside the portal on resize', () => {
+  const t = theme({ COLORTERM: 'truecolor' }, true, true);
+  for (const [w, h] of sizes) {
+    for (const mode of ['setup', 'unlock']) {
+      let art;
+      const box = { tiles: height => (art = circleMark(t, height, 9)) };
+      const lines = portalFrame({ mode, field: field(), choice: 1 }, t, w, h, box);
+      if (!art) {
+        assert.equal(box.x, undefined);
+        continue;
+      }
+      assert.ok(box.x >= 0 && box.y >= 0);
+      assert.ok(box.x + width(art[0]) <= w && box.y + art.length <= h);
+      for (const [i, row] of art.entries()) {
+        const line = lines[box.y + i];
+        assert.ok(line.includes(row));
+        assert.equal(width(line.slice(0, line.indexOf(row))), box.x);
+      }
+    }
+  }
+});
+
+test('unlock motion pauses during input and stops before the workspace opens', async () => {
+  const state = { mode: 'unlock', field: field(), network: 'devnet', workspace: 'personal' };
+  const t = theme({ COLORTERM: 'truecolor' }, true, true);
+  let bytes = '';
+  const out = { write: s => { bytes += s; } };
+  const paint = createPainter(out, t);
+  const motion = ringMotion(t, out, paint);
+  const draw = () => paint(motion.render(box => portalFrame(state, t, 105, 30, box),
+    Boolean(state.field.text)), 105, 30);
+  try {
+    draw();
+    bytes = '';
+    await delay(RING_INTERVAL * 4);
+    assert.ok(bytes.includes('\x1b7') && bytes.includes('\x1b8'));
+    assert.doesNotMatch(bytes, /octra|agents|codex|request|\x1b\[K|\x1b\[2J/);
+    state.field = field('fixture');
+    draw();
+    bytes = '';
+    await delay(RING_INTERVAL * 2);
+    assert.equal(bytes, '');
+    out.writableNeedDrain = true;
+    state.field = field();
+    draw();
+    bytes = '';
+    await delay(RING_INTERVAL * 2);
+    assert.equal(bytes, '');
+    out.writableNeedDrain = false;
+    motion.stop();
+    paint(frame(demoWorkspace(), t, 105, 30), 105, 30, true);
+    bytes = '';
+    await delay(RING_INTERVAL * 2);
+    assert.equal(bytes, '');
+  } finally { motion.stop(); }
+  const still = theme({ COLORTERM: 'truecolor', OCTRA_REDUCED_MOTION: '1' }, true, true);
+  const reduced = ringMotion(still, out, createPainter(out, still));
+  try {
+    assert.deepEqual(reduced.render(box => portalFrame(state, still, 105, 30, box)), portalFrame(state, still, 105, 30));
+    await delay(RING_INTERVAL * 3);
+    assert.equal(bytes, '');
+  } finally { reduced.stop(); }
+});
+
+test('the workspace stays free of ring art across views, resize and prompt edits', () => {
+  const app = demoWorkspace();
+  for (const env of modes) {
+    const t = theme(env, true, true);
+    for (const [w, h] of [[20, 7], [53, 19], [79, 24], [105, 30], [245, 67]]) {
+      for (const tab of sections) {
+        app.tab = tab;
+        const lines = frame(app, t, w, h);
+        assert.doesNotMatch(plain(lines.join('\n')), /[█▀▄]|#{3,}/);
+        assert.deepEqual(frame(app, t, w, h), lines);
+      }
+    }
+  }
+  app.tab = 'home';
+  const screen = () => plain(frame(app, theme({ COLORTERM: 'truecolor' }, true, true), 105, 30).join('\n'));
+  const idle = screen();
+  assert.match(idle, /1 request to review/);
+  assert.match(idle, /studio/);
+  app.input = field('write something');
+  assert.doesNotMatch(screen(), /review request|studio/);
+  assert.match(screen(), /write something/);
+  app.input = field('');
+  assert.equal(screen(), idle);
+  app.feed = [{ kind: 'codex', text: 'Previous reply' }];
+  app.input = field('follow up');
+  assert.match(screen(), /Previous reply/);
+  assert.match(screen(), /follow up/);
 });

@@ -17,7 +17,7 @@ octra
 
 You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.mjs` in place of `octra` to run that revision.
 
-Create a workspace, enter the Circle ID and password of an existing one, or press 3 to explore offline. Devnet uses test OCT. Mainnet uses real OCT. Creating a Circle generates or imports a wallet, waits for funding, then deploys the bundled Circle program. Keep the password and Circle ID in a password manager. The primary wallet is called `octra` and pays for Circle writes.
+Create a workspace, enter the Circle ID and password of an existing one, or select **3** and press **Enter** to explore offline. Devnet uses test OCT. Mainnet uses real OCT. Creating a Circle generates or imports a wallet, waits for funding, then deploys the bundled Circle program. Keep the password and Circle ID in a password manager. The primary wallet is called `octra` and pays for Circle writes.
 
 Connect installed agents during setup or later under **agents**. Claude Code, Codex and Antigravity use MCP. Kimi uses its skill and the CLI. Agent connections are local to the machine where the CLI runs.
 
@@ -33,6 +33,7 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `/agent` | Choose a default agent (including `onchain` for Resource Compute) |
 | `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
 | Up/down, Enter | Select an item and open its actions |
+| A | Jump from an agent or wallet to its first pending request for review |
 | N, R | Create an item or refresh the workspace while browsing |
 | Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |
 | Page Up / Page Down | Read longer details, activity and review screens |
@@ -47,10 +48,12 @@ Use `octra help` for the command map, `octra help wallet` for a topic or `octra 
 
 ### Terminal settings
 
-- Set `OCTRA_THEME=light` or `OCTRA_THEME=dark` to override background detection.
+The full-screen interface uses Octra blue, white text and yellow selections. It uses the nearest available palette on 256-color and ANSI terminals. The Octra ring turns only on the welcome and unlock screens. It disappears when the workspace opens. The home summary clears as you type, keeping the prompt and any conversation in view. The header, numbered views and lists adapt to the terminal size. Leaving the interface restores your shell.
+
+- Set `OCTRA_THEME=light` for a white background. Use `OCTRA_THEME=terminal` to keep your terminal background or `OCTRA_THEME=dark` to assume a dark terminal background.
 - Set `NO_COLOR=1` for monochrome or `OCTRA_ASCII=1` for plain interface symbols. Workspace text keeps its original characters.
-- Set `OCTRA_REDUCED_MOTION=1` for static progress indicators.
-- Use `octra --repl` for line mode. A dumb terminal uses line mode automatically. Below 21 columns or 7 rows the full-screen interface asks for a resize.
+- Set `OCTRA_REDUCED_MOTION=1` for a stationary ring and static progress indicators.
+- Use `octra --repl` or `octra --no-tui` for line mode. A dumb terminal uses line mode automatically. Below 21 columns or 7 rows the full-screen interface asks for a resize.
 
 ## Privacy and approvals
 

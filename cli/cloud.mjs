@@ -25,7 +25,7 @@ import {
   saveLocalConfig,
   sessionCall
 } from '../lib/session.mjs';
-import { printUnlockPortal, promptPassword, startInlineSpinner, startInteractiveShell } from '../lib/tui.mjs';
+import { promptUnlock, promptPassword, startInlineSpinner, startInteractiveShell } from '../lib/tui.mjs';
 import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
@@ -153,6 +153,7 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK)
 async function main() {
   const { opts, pos, passthrough } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
+  const forceRepl = Boolean(opts.repl || opts['no-tui']);
   const printOut = outputFor(cmd, opts);
 
   if (cmd === '_daemon') {
@@ -174,7 +175,7 @@ async function main() {
   }
   if (cmd === 'demo' || opts.demo) {
     const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    await startInteractiveShell({ demo: true, version });
+    await startInteractiveShell({ demo: true, forceRepl, version });
     return;
   }
   if (cmd === 'privacy') {
@@ -189,17 +190,18 @@ async function main() {
       cloudCliPath: __file,
       wasmPath: opts.wasm || DEFAULT_WASM,
       presetNetwork: presetNet,
+      forceRepl,
       presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
       spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
       version: v
     });
-    if (!client) return startInteractiveShell({ demo: true, version: v });
+    if (!client) return startInteractiveShell({ demo: true, forceRepl, version: v });
     if (!opts['no-shell'] && process.stdin.isTTY) {
       const cfgNow = loadLocalConfig();
       await startInteractiveShell({
         client, cloudCliPath: __file, version: v, network: client.network, workspace: cfgNow.cloud_name,
         computeModel: parseComputeModelConfig(cfgNow.compute_model),
-        forceRepl: Boolean(opts.repl || opts['no-tui'])
+        forceRepl
       });
     }
     return;
@@ -405,17 +407,18 @@ async function main() {
         cloudCliPath: __file,
         wasmPath: opts.wasm || DEFAULT_WASM,
         presetNetwork: presetNet,
+        forceRepl,
         presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
         spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
         version: cliVer
       });
-      if (!client) return startInteractiveShell({ demo: true, version: cliVer });
+      if (!client) return startInteractiveShell({ demo: true, forceRepl, version: cliVer });
       if (!opts['no-shell']) {
         const cfgNow = loadLocalConfig();
         await startInteractiveShell({
           client, cloudCliPath: __file, version: cliVer, network: client.network, workspace: cfgNow.cloud_name,
           computeModel: parseComputeModelConfig(cfgNow.compute_model),
-          forceRepl: Boolean(opts.repl || opts['no-tui'])
+          forceRepl
         });
       }
       return;
@@ -423,17 +426,16 @@ async function main() {
     const isInteractiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     let client;
     if (isInteractiveTty && !opts.wallet) {
-      printUnlockPortal({
-        version: cliVer,
-        workspace: cfg.circle_id === circleId ? cfg.cloud_name || cfg.handle || 'workspace' : opts.handle || 'workspace',
-        network,
-        circleId
-      });
       const password = (typeof opts.password === 'string' && opts.password)
         || process.env.OCTRA_PASSWORD
         || process.env.OCTRA_CLOUD_PASSWORD
-        || await promptPassword('  workspace password');
-      console.log('');
+        || await promptUnlock({
+          version: cliVer,
+          workspace: cfg.circle_id === circleId ? cfg.cloud_name || cfg.handle || 'workspace' : opts.handle || 'workspace',
+          network,
+          circleId,
+          forceRepl
+        });
       const spin = startInlineSpinner('unlocking workspace');
       try {
         client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, handle: opts.handle || cfg.handle || '' });
@@ -473,7 +475,7 @@ async function main() {
       client, version: cliVer, network, workspace: cfg.circle_id === client.circleId ? cfg.cloud_name : '',
       computeModel: parseComputeModelConfig(cfg.compute_model),
       cloudCliPath: __file,
-      forceRepl: Boolean(opts.repl || opts['no-tui'])
+      forceRepl
     });
     return;
   }

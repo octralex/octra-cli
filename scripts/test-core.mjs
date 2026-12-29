@@ -66,6 +66,7 @@ import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
 import * as sdk from '../index.mjs';
 import { parseIntent, tryParseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
+import { deployPayloadJson } from '../lib/rpc.mjs';
 import { pkcs8FromRawEd25519, verifyEd25519 } from '../lib/crypto.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { parseMiniFlags } from '../lib/tui.mjs';
@@ -225,6 +226,20 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.equal(sOct.chain, 'octra');
   assert.equal(sOct.amount, '2.5');
   assert.equal(sOct.to, octDest);
+
+  for (const variant of [
+    `"send 0.1 oct to ${octDest}"`,
+    `send 0.1oct to ${octDest}`,
+    `send .1 oct to ${octDest}.`,
+    `send 0.1 oct ${octDest}`,
+    `send ${octDest} 0.1 oct`,
+    `can you send 0.1 oct to ${octDest}`
+  ]) {
+    const p = parseIntent(variant);
+    assert.equal(p.action, 'send', variant);
+    assert.equal(p.amount, '0.1', variant);
+    assert.equal(p.to, octDest, variant);
+  }
 
   const sBase = parseIntent('send 0.01 eth on base from base-ops to 0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
   assert.equal(sBase.action, 'send');
@@ -395,10 +410,23 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
     circleId: generateWallet().address,
     agentId: 'codex',
     contexts: [{ cid: 1, rev: 2, slot: 'infra/ops', title: 'Ops', agent: 'claude', tags: ['devnet'], body: 'Encrypted notes' }],
-    handoff: { hid: 3, status: 'open', priority: 'high', from_agent: 'claude', to_agent: 'codex', title: 'Audit parser', summary: 'Check bounds', next_steps: ['run tests'] }
+    handoff: { hid: 3, status: 'open', priority: 'high', from_agent: 'claude', to_agent: 'codex', title: 'Audit parser', summary: 'Check bounds', next_steps: ['run tests'] },
+    recentChat: [{ kind: 'you / codex', text: 'check handoff #3' }, { kind: 'codex', text: 'Found it' }]
   });
   assert.match(b, /infra\/ops/);
   assert.match(b, /cloud_wallet_list/);
+  assert.match(b, /cloud_circle_propose_compute/);
+  assert.match(b, /Recent Workspace Chat/);
+  assert.match(b, /check handoff #3/);
+
+  const depScoped = JSON.parse(deployPayloadJson('AAAA'));
+  assert.equal(depScoped.privacy_class, 'scoped');
+  assert.equal(depScoped.browser_mode, 'native_sealed');
+  assert.equal(depScoped.resource_mode, 'sealed_read');
+  const depPublic = JSON.parse(deployPayloadJson('AAAA', { privacyClass: 'public' }));
+  assert.equal(depPublic.privacy_class, 'public');
+  assert.equal(depPublic.browser_mode, 'gateway_allowed');
+  assert.equal(depPublic.resource_mode, 'public_resources');
 
   for (const sym of [
     'Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559',

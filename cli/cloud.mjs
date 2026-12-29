@@ -115,13 +115,14 @@ function resolveTarget(opts) {
 }
 
 async function getUnlockedClient(opts) {
-  const { rpcUrl, network, circleId, handle } = resolveTarget(opts);
+  const { cfg, rpcUrl, network, circleId, handle } = resolveTarget(opts);
   if (!CIRCLE_RE.test(circleId)) {
     throw new Error('no circle configured (run "octra init" or "octra join --circle <oct...>")');
   }
   const wallet = loadWalletOpt(opts);
+  const vaultV2 = opts.vault || (cfg.circle_id === circleId ? cfg.vault_v2 || '' : '');
   const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts);
-  return AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, handle });
+  return AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle });
 }
 
 async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK) {
@@ -190,6 +191,7 @@ async function main() {
       cloudCliPath: __file,
       wasmPath: opts.wasm || DEFAULT_WASM,
       presetNetwork: presetNet,
+      privacyClass: opts.privacy || 'scoped',
       forceRepl,
       presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
       spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
@@ -315,6 +317,7 @@ async function main() {
       wallet,
       wasmPath,
       password,
+      privacyClass: opts.privacy || 'scoped',
       name: opts.name || 'Octra Workspace',
       description: opts.desc || 'Encrypted Octra Circle for intents, shared memory, handoffs, secrets, and multi-chain wallets',
       handle: opts.handle || 'owner',
@@ -326,6 +329,8 @@ async function main() {
       network,
       rpc_url: rpcUrl,
       circle_id: deployed.circle_id,
+      privacy_class: deployed.privacy_class,
+      ...(deployed.vault_v2 ? { vault_v2: deployed.vault_v2 } : {}),
       handle: deployed.handle,
       owner: deployed.owner,
       deployed_at: new Date().toISOString(),
@@ -341,6 +346,7 @@ async function main() {
       ok: true,
       network,
       circle_id: deployed.circle_id,
+      privacy_class: deployed.privacy_class,
       rpc_url: rpcUrl,
       owner: deployed.owner,
       handle: deployed.handle,
@@ -356,8 +362,9 @@ async function main() {
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const handle = opts.handle || '';
     const wallet = loadWalletOpt(opts);
+    const vaultV2 = opts.vault || '';
     const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Workspace password: ');
-    const client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, handle });
+    const client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle });
     const st = await client.getStatus();
     const cfg = loadLocalConfig();
     const nextCfg = {
@@ -365,6 +372,7 @@ async function main() {
       network,
       rpc_url: rpcUrl,
       circle_id: client.circleId,
+      ...(vaultV2 ? { vault_v2: vaultV2 } : {}),
       handle: client.handle || handle,
       owner: st.meta.owner,
       joined_at: new Date().toISOString(),
@@ -407,6 +415,7 @@ async function main() {
         cloudCliPath: __file,
         wasmPath: opts.wasm || DEFAULT_WASM,
         presetNetwork: presetNet,
+        privacyClass: opts.privacy || 'scoped',
         forceRepl,
         presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
         spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
@@ -437,8 +446,9 @@ async function main() {
           forceRepl
         });
       const spin = startInlineSpinner('unlocking workspace');
+      const vaultV2 = opts.vault || (cfg.circle_id === circleId ? cfg.vault_v2 || '' : '');
       try {
-        client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, handle: opts.handle || cfg.handle || '' });
+        client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, vaultV2, handle: opts.handle || cfg.handle || '' });
         spin.stop();
       } catch (err) {
         spin.stop();
@@ -1137,6 +1147,10 @@ async function main() {
     const client = await getUnlockedClient(opts);
     const nextPw = opts['new-password'] || process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('New workspace password (12+ chars): ');
     const res = await client.changePassword(nextPw);
+    if (res?.vault_v2) {
+      const cfg = loadLocalConfig();
+      if (cfg.circle_id === client.circleId) saveLocalConfig({ ...cfg, vault_v2: res.vault_v2 });
+    }
     printOut(res, true);
     return;
   }

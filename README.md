@@ -32,13 +32,14 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `@codex <prompt>` | Send a single prompt to Codex with shared Circle context |
 | `/agent` | Choose a default agent (including `onchain` for Resource Compute) |
 | `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
-| Up/down, Enter | Select an item and open its actions |
+| Up/down, Enter | Select an item, `+ add wallet` / `+ new ...`, and open actions |
+| Option+Left/Right, Option+Backspace | Move or delete by word in any prompt or text field |
+| Mouse wheel / trackpad / Page Up-Down | Scroll persistent home chat, item details, and review dialogs |
 | A | Jump from an agent or wallet to its first pending request for review |
 | N, R | Create an item or refresh the workspace while browsing |
 | Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |
-| Page Up / Page Down | Read longer details, activity and review screens |
-| Esc | Dismiss a dialog, return home or clear the current prompt |
-| `/clear` | Clear home activity and prompt history |
+| Esc | Dismiss a dialog, clear draft, jump to latest chat, or toggle home overview |
+| `/clear` | Clear persistent home chat and prompt history |
 | `/lock` | End the matching local agent session and quit |
 | Ctrl+C | Leave the interface. An existing local agent session can stay open |
 
@@ -57,6 +58,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 ## Privacy and approvals
 
+- New Circles deploy as `scoped` (`native_sealed` + `sealed_read`) by default: hidden and owner-only onchain, read via signed `octra_circleViewAuth`. Save your password-encrypted `V2:` recovery vault with your Circle ID and password to unlock on another machine (`octra join --circle <id> --vault V2:...`). Pass `--privacy public` on `init` or `deploy` only if you want a multi-member or password-only-join Circle.
 - A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
 - Launching an agent can send decrypted notes and handoffs to the provider. Keep credentials out of prompts and shared memory. Enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.

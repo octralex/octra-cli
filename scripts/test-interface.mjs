@@ -757,3 +757,49 @@ test('the workspace stays free of ring art across views, resize and prompt edits
   assert.match(screen(), /Previous reply/);
   assert.match(screen(), /follow up/);
 });
+
+test('option word keys, SGR mouse wheel, persistent chat history, and visible add-wallet row work cleanly', async () => {
+  const keys = [];
+  const decoder = readKeys(k => keys.push(k));
+  decoder.feed('\x1bb\x1bf\x1b[1;3D\x1b[1;3C\x1b\x7f\x1bd\x1bx\x1b[<64;10;5M\x1b[<65;10;5M\x1b[<0;10;5M');
+  await delay(60);
+  decoder.stop();
+  assert.deepEqual(
+    keys.map(k => k.name),
+    ['wordleft', 'wordright', 'wordleft', 'wordright', 'word', 'worddelete', 'wheelup', 'wheeldown']
+  );
+
+  const f = field('send 0.1 oct to octTarget');
+  edit(f, { name: 'wordleft' });
+  assert.equal(f.text.slice(f.pos), 'octTarget');
+  edit(f, { name: 'wordleft' });
+  assert.equal(f.text.slice(f.pos), 'to octTarget');
+  edit(f, { name: 'wordright' });
+  assert.equal(f.text.slice(f.pos), ' octTarget');
+  edit(f, { name: 'worddelete' });
+  assert.equal(f.text, 'send 0.1 oct to');
+
+  const { loadChatHistory, saveChatHistory, clearChatHistory } = await import('../lib/session.mjs');
+  const cid = 'octChatPersistTestCircle000000000000000000001';
+  saveChatHistory(cid, [{ kind: 'you / claude code', text: 'hello' }, { kind: 'claude code', text: 'world' }]);
+  const loaded = loadChatHistory(cid);
+  assert.equal(loaded.length, 2);
+  assert.equal(loaded[1].text, 'world');
+  clearChatHistory(cid);
+  assert.deepEqual(loadChatHistory(cid), []);
+
+  const app = demoWorkspace();
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  app.tab = 'wallets';
+  const listView = plain(frame(app, t, 105, 30).join('\n'));
+  assert.match(listView, /\+ add wallet/);
+  app.cursor.wallets = app.wallets.length;
+  const addSelected = plain(frame(app, t, 105, 30).join('\n'));
+  assert.match(addSelected, /Press enter to add wallet/);
+
+  app.tab = 'home';
+  app.feed = Array.from({ length: 20 }, (_, i) => ({ kind: 'claude code', text: 'line ' + i }));
+  const chatView = plain(frame(app, t, 105, 20).join('\n'));
+  assert.match(chatView, /chat/);
+  assert.match(chatView, /scroll/);
+});

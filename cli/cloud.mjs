@@ -484,7 +484,7 @@ async function main() {
         rpcUrl,
         circleId: client.circleId,
         owner: cfg.owner || client.signer?.address || '',
-        privacyClass: cfg.privacy_class || client.privacyClass || 'scoped'
+        privacyClass: cfg.privacy_class || client.privacyClass || ''
       });
     }
     if (process.stdin.isTTY && process.stdout.isTTY && typeof client.exportSessionState === 'function') {
@@ -622,31 +622,45 @@ async function main() {
     const sub = pos[1] || 'show';
     const { cfg, network, rpcUrl, circleId, handle } = resolveTarget(opts);
     const sameCircle = cfg.circle_id === circleId;
-    const body = buildAgentsPlaybook({
+    let privacyClass = sameCircle ? (cfg.privacy_class || '') : '';
+    if (!privacyClass && CIRCLE_RE.test(circleId || '')) {
+      try {
+        const info = activeSock && activeSock.rpc_url === rpcUrl
+          ? await session('circle_info', { circleId })
+          : await new Rpc(rpcUrl).circleInfo(circleId);
+        if (info?.privacy_class) privacyClass = normalizePrivacyClass(info.privacy_class);
+      } catch {}
+    }
+    const buildBody = (mode) => buildAgentsPlaybook({
       cloudName: (sameCircle ? cfg.cloud_name : '') || 'my octra workspace',
       networkId: network,
       rpcUrl,
       circleId,
       handle: handle || 'owner',
       owner: sameCircle ? cfg.owner || '' : '',
-      privacyClass: sameCircle ? cfg.privacy_class || 'scoped' : 'scoped'
+      privacyClass: mode
     });
     if (sub === 'show' || sub === 'print') {
+      const body = buildBody(privacyClass);
       if (opts.json) printOut({ slot: AGENTS_PLAYBOOK_SLOT, body }, true);
       else console.log(body);
       return;
     }
     if (sub === 'sync' || sub === 'install' || sub === 'init') {
-      const params = {
+      const makeParams = (mode) => ({
         slot: AGENTS_PLAYBOOK_SLOT,
         title: 'AGENTS.md workspace playbook',
         summary: 'shared octra, circle, explorer, handoff, approval, and terminal chat guide for all agents',
-        body,
+        body: buildBody(mode),
         tags: ['agents', 'playbook', 'pinned'],
         agent: opts.agent || handle || 'owner',
         pin: true
-      };
-      const res = await callOp('ctx_put', params, (c) => c.putContext(params));
+      });
+      const res = await callOp(
+        'ctx_put',
+        makeParams(privacyClass),
+        (c) => c.putContext(makeParams(privacyClass || c.privacyClass || ''))
+      );
       printOut(res, true);
       return;
     }

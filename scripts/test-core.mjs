@@ -428,7 +428,10 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
 
   const pbMain = buildAgentsPlaybook({ cloudName: 'prod', networkId: 'mainnet', circleId: generateWallet().address });
   assert.match(pbMain, /https:\/\/octrascan\.io\/tx\.html\?hash=/);
+  assert.match(pbMain, /Circle privacy: unknown/);
   assert.ok(Buffer.byteLength(pbMain, 'utf8') < 14000);
+  const pbPub = buildAgentsPlaybook({ cloudName: 'prod', networkId: 'mainnet', circleId: generateWallet().address, privacyClass: 'public' });
+  assert.match(pbPub, /Circle privacy: public/);
   const bWithPb = buildCloudBriefing({
     circleId: generateWallet().address,
     agentId: 'claude',

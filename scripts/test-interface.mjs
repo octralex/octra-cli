@@ -896,4 +896,26 @@ test('tagging an agent makes it the sticky recipient until switched and shows it
   for (const mod of ['from', 'on', 'via', 'data', 'with data']) {
     assert.throws(() => parseIntent('send 1 ETH to alex ' + mod), /missing/i);
   }
+  assert.equal(parseIntent('send 1 ETH to iris for lunch on Friday').reason, 'for lunch on Friday');
+  for (const late of [
+    'send 1 ETH to iris for lunch via base',
+    'send 1 ETH to iris for lunch on base',
+    'send 1 ETH to iris for lunch from studio'
+  ]) {
+    assert.throws(() => parseIntent(late), /routing|before the reason/i);
+  }
+  const routeClient = {
+    listWallets: async () => ({
+      wallets: [
+        { name: 'main', chain: 'evm', has_signer: true },
+        { name: 'studio', chain: 'base', has_signer: true }
+      ]
+    })
+  };
+  await assert.rejects(
+    executeIntent(routeClient, 'send 1 ETH to iris for lunch from studio today', { proposeTx: async p => p }),
+    /wallet routing/i
+  );
+  const okEarly = await executeIntent(routeClient, 'send 1 ETH to iris via base for lunch', { proposeTx: async p => p });
+  assert.equal(okEarly.result.name, 'studio');
 });

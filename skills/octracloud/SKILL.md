@@ -36,12 +36,14 @@ node __CLOUD_CLI__ handoff done <hid> --agent kimi --summary "completed summary"
 node __CLOUD_CLI__ handoff new --from kimi --to claude --title "<title>" --summary "<summary>" --next "step 1|step 2" --ctx <slot>
 ```
 
-Inspect encrypted secrets metadata and external chain wallet balances (never reveals owner-only private keys):
+Inspect encrypted secrets metadata, external chain wallets, and read-only cross-chain RPC calls (never reveals owner-only private keys):
 
 ```bash
 node __CLOUD_CLI__ secret ls
 node __CLOUD_CLI__ wallet ls
 node __CLOUD_CLI__ wallet balance <name>
+node __CLOUD_CLI__ wallet tokens <name> [--tokens 0x...,0x...]
+node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra> --method <rpc_method> --params '[...]'
 ```
 
 Always identify yourself with `--agent kimi` (or `--from kimi`) so attribution stays clear across agent lanes.

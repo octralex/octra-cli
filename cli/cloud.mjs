@@ -19,12 +19,17 @@ import {
   sessionCall
 } from '../lib/session.mjs';
 import { promptPassword, startInteractiveShell } from '../lib/tui.mjs';
-import { generateExternalWallet, normalizeChain } from '../lib/wallets.mjs';
 import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__file), '..');
 const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+
+const BOOL_FLAGS = new Set([
+  'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print',
+  'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
+  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'yes'
+]);
 
 function parseArgs(argv) {
   const opts = {};
@@ -37,7 +42,16 @@ function parseArgs(argv) {
       break;
     }
     if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      if (eq > 2) {
+        opts[a.slice(2, eq)] = a.slice(eq + 1);
+        continue;
+      }
       const k = a.slice(2);
+      if (BOOL_FLAGS.has(k)) {
+        opts[k] = true;
+        continue;
+      }
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) opts[k] = true;
       else { opts[k] = next; i++; }
@@ -164,10 +178,17 @@ secrets & external chain wallets (HKDF subkey + policy-gated):
   octracloud secret get <name> [--raw]
   octracloud secret rm <name>
   octracloud exec --secret <name1,name2> -- <cmd...>  Inject decrypted secret(s) into subprocess env in RAM
-  octracloud wallet ls                                List stored external wallets (public addresses only)
-  octracloud wallet new <name> --chain <octra|octra-devnet|solana> [--desc "..."]
-  octracloud wallet add <name> --chain <evm|base|arbitrum|solana|btc|octra> --address <addr> [--rpc <url>] [--desc "..."]
-  octracloud wallet balance <name>                    Query live balance on external chain RPC
+  octracloud wallet ls                                List stored external wallets (public addresses + signer flag)
+  octracloud wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."]
+  octracloud wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>]
+  octracloud wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>]
+  octracloud wallet balance <name>                    Query live native balance on external chain RPC
+  octracloud wallet tokens <name> [--tokens 0x...,]   Query SPL (Solana) or ERC-20 (EVM) token balances
+  octracloud wallet send <name> --to <addr> --amount <amt> [--data 0x...] [--yes]
+  octracloud wallet sign <name> --message "..."       Sign off-chain EIP-191 or Solana Ed25519 message
+  octracloud wallet proposals [--status pending|all]  List cross-chain tx/sign proposals from agents
+  octracloud wallet approve|reject <id>               Approve (sign & broadcast) or reject a pending proposal
+  octracloud chain call --chain <id> --method <rpc> [--params '[...]'] [--wallet <name>]
 
 agent launcher (injects decrypted cloud context + live MCP/CLI access):
   octracloud run <claude|codex|kimi|agy> [--handoff <hid>] [--ctx <slot1,slot2>] [--claim] [--print] [--prompt "..."]
@@ -403,7 +424,17 @@ async function main() {
         circleId: client.circleId
       });
     }
-    await startInteractiveShell({ client, cloudCliPath: __file });
+    if (process.stdin.isTTY && process.stdout.isTTY && typeof client.exportSessionState === 'function') {
+      const active = await pingSession();
+      if (!active) {
+        try { await spawnUnlockDaemon(client, Number(opts.ttl || 1800)); } catch {}
+      }
+    }
+    await startInteractiveShell({
+      client,
+      cloudCliPath: __file,
+      forceRepl: Boolean(opts.repl || opts['no-tui'])
+    });
     return;
   }
 
@@ -665,45 +696,70 @@ async function main() {
     if (sub === 'new') {
       const name = pos[2];
       const chain = opts.chain || 'octra';
-      if (!name) throw new Error('usage: octracloud wallet new <name> --chain <octra|octra-devnet|solana> [--desc "..."]');
-      const gen = generateExternalWallet(chain);
+      if (!name) throw new Error('usage: octracloud wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."] [--force]');
       const params = {
         name,
-        kind: 'wallet',
-        policy: 'owner-only',
-        value: JSON.stringify(gen.secret),
-        chain: gen.chain,
-        address: gen.address,
-        rpcUrl: opts.rpc || gen.rpc_url,
-        description: opts.desc || `${gen.chain} wallet`,
-        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [gen.chain]
+        chain,
+        rpcUrl: opts.rpc || '',
+        description: opts.desc || '',
+        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [chain],
+        overwrite: Boolean(opts.force)
       };
-      const res = await callOp('secret_put', params, (c) => c.putSecret(params));
+      const res = await callOp('wallet_create', params, (c) => c.createWallet(params));
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'import') {
+      const name = pos[2];
+      if (!name || !opts.chain) {
+        throw new Error('usage: octracloud wallet import <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--key "..." | --file <path>] [--rpc <url>] [--force]');
+      }
+      let secretInput = '';
+      if (opts.file) secretInput = fs.readFileSync(opts.file, 'utf8').trim();
+      else if (opts.key !== undefined && opts.key !== true) secretInput = String(opts.key);
+      else secretInput = await promptPassword(`Private key / keypair for ${opts.chain} wallet "${name}": `);
+      const params = {
+        name,
+        chain: opts.chain,
+        secretInput,
+        rpcUrl: opts.rpc || '',
+        description: opts.desc || '',
+        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [opts.chain],
+        overwrite: Boolean(opts.force)
+      };
+      const res = await callOp('wallet_import', params, (c) => c.importWallet(params));
       printOut(res, true);
       return;
     }
     if (sub === 'add') {
       const name = pos[2];
       if (!name || !opts.chain || !opts.address) {
-        throw new Error('usage: octracloud wallet add <name> --chain <evm|base|arbitrum|solana|btc|octra> --address <addr> [--rpc <url>] [--key "..." | --watch-only]');
+        throw new Error('usage: octracloud wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>] [--force]');
       }
-      const ch = normalizeChain(opts.chain);
-      let keyVal = '';
-      if (!opts['watch-only']) {
-        keyVal = opts.key !== undefined ? String(opts.key) : await promptPassword(`Private key / seed for ${ch.id} wallet "${name}" (leave empty for watch-only): `);
+      if (opts.key !== undefined && opts.key !== true && !opts['watch-only']) {
+        const params = {
+          name,
+          chain: opts.chain,
+          secretInput: String(opts.key),
+          rpcUrl: opts.rpc || '',
+          description: opts.desc || '',
+          tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [opts.chain],
+          overwrite: Boolean(opts.force)
+        };
+        const res = await callOp('wallet_import', params, (c) => c.importWallet(params));
+        printOut(res, true);
+        return;
       }
       const params = {
         name,
-        kind: 'wallet',
-        policy: 'owner-only',
-        value: keyVal,
-        chain: ch.id,
+        chain: opts.chain,
         address: opts.address,
-        rpcUrl: opts.rpc || ch.default_rpc,
-        description: opts.desc || `${ch.id} wallet`,
-        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [ch.id]
+        rpcUrl: opts.rpc || '',
+        description: opts.desc || '',
+        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [opts.chain],
+        overwrite: Boolean(opts.force)
       };
-      const res = await callOp('secret_put', params, (c) => c.putSecret(params));
+      const res = await callOp('wallet_add_watch', params, (c) => c.addWatchWallet(params));
       printOut(res, true);
       return;
     }
@@ -714,7 +770,82 @@ async function main() {
       printOut(res, true);
       return;
     }
+    if (sub === 'tokens') {
+      const name = pos[2];
+      if (!name) throw new Error('usage: octracloud wallet tokens <name> [--tokens 0x...,0x...]');
+      const tokens = opts.tokens ? String(opts.tokens).split(',').map((s) => s.trim()).filter(Boolean) : [];
+      const res = await callOp('wallet_tokens', { name, tokens }, (c) => c.getWalletTokens(name, tokens));
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'proposals' || sub === 'approvals') {
+      if (!activeSock) throw new Error('session daemon is locked (proposals live in the unlocked RAM daemon)');
+      const res = await sessionCall('wallet_proposals', { status: opts.status || 'all' });
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'approve') {
+      const id = Number(pos[2]);
+      if (!id) throw new Error('usage: octracloud wallet approve <proposal_id>');
+      if (!activeSock) throw new Error('session daemon is locked (run "octracloud unlock" first)');
+      const res = await sessionCall('wallet_approve', { id });
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'reject') {
+      const id = Number(pos[2]);
+      if (!id) throw new Error('usage: octracloud wallet reject <proposal_id> [--reason "..."]');
+      if (!activeSock) throw new Error('session daemon is locked (run "octracloud unlock" first)');
+      const res = await sessionCall('wallet_reject', { id, reason: opts.reason || 'rejected by owner' });
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'send') {
+      const name = pos[2];
+      if (!name || (!opts['tx-b64'] && (!opts.to || !opts.amount))) {
+        throw new Error('usage: octracloud wallet send <name> --to <addr> --amount <amt> [--data 0x...] [--yes]');
+      }
+      const client = await getUnlockedClient(opts);
+      const prep = await client.prepareWalletTx({
+        name,
+        to: opts.to || '',
+        amount: opts.amount || '',
+        data: opts.data || '0x',
+        txB64: opts['tx-b64'] || ''
+      });
+      if (!opts.yes) {
+        console.log(JSON.stringify(prep.prepared, null, 2));
+        const ans = await promptPassword('Type YES to sign and broadcast: ');
+        if (ans.trim().toUpperCase() !== 'YES') throw new Error('aborted by owner');
+      }
+      const res = await client.executePreparedWalletTx(prep.wallet, prep.prepared);
+      printOut(res, true);
+      return;
+    }
+    if (sub === 'sign') {
+      const name = pos[2];
+      const message = opts.message || pos.slice(3).join(' ');
+      if (!name || !message) throw new Error('usage: octracloud wallet sign <name> --message "..."');
+      const client = await getUnlockedClient(opts);
+      const res = await client.signWalletMessage(name, message);
+      printOut(res, true);
+      return;
+    }
     throw new Error(`unknown wallet subcommand: ${sub}`);
+  }
+
+  if (cmd === 'chain') {
+    const sub = pos[1];
+    if (sub === 'call') {
+      const method = opts.method || pos[2];
+      if (!method) throw new Error('usage: octracloud chain call --chain <id> --method <rpc_method> [--params \'[...]\'] [--wallet <name>]');
+      const params = opts.params ? JSON.parse(opts.params) : [];
+      const req = { chain: opts.chain || '', wallet: opts.wallet || '', rpcUrl: opts.rpc || '', method, params };
+      const res = await callOp('chain_call', req, (c) => c.callChain(req));
+      printOut(res, true);
+      return;
+    }
+    throw new Error(`unknown chain subcommand: ${sub}`);
   }
 
   if (cmd === 'run') {

@@ -30,7 +30,7 @@ On first run, `octracloud` walks through the full autonomous setup:
 2. Lets you **Create a new private cloud** (`--devnet` or `--mainnet`) or **Join an existing Circle** with `Circle ID + password`.
 3. Generates a fresh Ed25519 Octra wallet (or imports an existing wallet JSON), displays exact funding instructions (including official Octra mainnet bridging and client docs), and auto-polls onchain balance until funding confirms. Unused OCT stays 100% yours and can be withdrawn anytime via `octracloud withdraw`.
 4. Deploys `octracloud-wasm/1.2`, initializes `E2E3` encryption, wraps workspace keys (`PW1:` + `W1:`), registers your `V2:` password-encrypted signing vault, and seeds starter memory slots (`memory/charter`, `memory/decisions`).
-5. Scans `claude`, `codex`, `kimi`, and `agy`, runs native login flows if needed, wires secret-free MCP (`octracloud`, 15 tools) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the interactive terminal cloud.
+5. Scans `claude`, `codex`, `kimi`, and `agy`, runs native login flows if needed, wires secret-free MCP (`octracloud`, 20 tools) and Kimi skill integrations, unlocks the local `0600` RAM session daemon, and opens the full-screen arrow-key terminal TUI.
 
 ## Security & Privacy Guarantees
 
@@ -48,7 +48,7 @@ On first run, `octracloud` walks through the full autonomous setup:
 ## Everyday Terminal Commands
 
 ```bash
-# Open interactive terminal cloud (or run setup wizard on first launch)
+# Open full-screen arrow-key terminal TUI (or run setup wizard on first launch; --repl for classic line REPL)
 octracloud
 
 # Check or connect claude, codex, kimi, and agy subscriptions
@@ -77,11 +77,18 @@ octracloud secret set env/dev --kind env --policy env-only --file .env.local
 octracloud secret ls
 octracloud exec --secret env/dev -- npm run dev
 
-# Encrypted External Chain Wallets (octra, evm, base, arbitrum, solana, btc)
-octracloud wallet new treasury/sol --chain solana
+# Encrypted External Chain Wallets & Cross-Chain Calls (evm, base, arbitrum, sepolia, solana, solana-devnet, octra, btc)
+octracloud wallet new ops/eth --chain base
+octracloud wallet import ops/sol --chain solana
 octracloud wallet add treasury/eth --chain evm --address 0x...
 octracloud wallet ls
-octracloud wallet balance treasury/eth
+octracloud wallet balance ops/eth
+octracloud wallet tokens ops/sol
+octracloud wallet send ops/eth --to 0x... --amount 0.01
+octracloud wallet sign ops/eth --message "Verify ownership"
+octracloud wallet proposals
+octracloud wallet approve 1
+octracloud chain call --chain base --method eth_blockNumber --params '[]'
 
 # Launch any connected agent with decrypted contexts and handoffs injected
 octracloud run claude --handoff 2

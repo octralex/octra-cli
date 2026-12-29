@@ -12,7 +12,7 @@ import { AgentCloudClient, splitUtf8ByByteBudget } from '../lib/client.mjs';
 import { encryptE2E3, generateEpochBundle, generatePassphrase, generateWallet, recordAad, sha256Hex } from '../lib/crypto.mjs';
 import { resolveNetwork } from '../lib/networks.mjs';
 import { Rpc, Signer } from '../lib/rpc.mjs';
-import { loadLocalConfig } from '../lib/session.mjs';
+import { loadLocalConfig, pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { runSetupWizard } from '../lib/wizard.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -777,5 +777,128 @@ test('pending setup resume verifies chain ID when shell replaces RPC endpoint', 
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
+  }
+});
+
+test('EVM and Solana wallets enforce create-only CAS, support import, read calls, and end-to-end approval signing', async (t) => {
+  const { client } = offlineCloud();
+  const evmKeyHex = '0x' + '00'.repeat(31) + '01';
+  const solSeedHex = '0x' + '33'.repeat(32);
+
+  const wEvm = await client.importWallet({ name: 'base-ops', chain: 'base', secretInput: evmKeyHex, rpcUrl: 'https://base.offline.invalid' });
+  assert.equal(wEvm.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+  assert.equal(wEvm.has_signer, true);
+
+  await assert.rejects(
+    () => client.createWallet({ name: 'base-ops', chain: 'base' }),
+    /WASM 145/
+  );
+  await assert.rejects(
+    () => client.importWallet({ name: 'base-ops', chain: 'base', secretInput: evmKeyHex }),
+    /WASM 145/
+  );
+
+  const wSol = await client.importWallet({ name: 'sol-ops', chain: 'solana', secretInput: solSeedHex, rpcUrl: 'https://sol.offline.invalid' });
+  assert.equal(wSol.has_signer, true);
+  const wWatch = await client.addWatchWallet({ name: 'eth-watch', chain: 'evm', address: '0x000000000000000000000000000000000000dEaD' });
+  assert.equal(wWatch.has_signer, false);
+
+  const broadcasts = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const body = JSON.parse(String(init?.body || '{}'));
+    const m = body.method;
+    if (String(url).includes('base.offline.invalid')) {
+      if (m === 'eth_chainId') return { ok: true, json: async () => ({ result: '0x2105' }) };
+      if (m === 'eth_getTransactionCount') return { ok: true, json: async () => ({ result: '0x2' }) };
+      if (m === 'eth_gasPrice') return { ok: true, json: async () => ({ result: '0x3b9aca00' }) };
+      if (m === 'eth_maxPriorityFeePerGas') return { ok: true, json: async () => ({ result: '0x59682f00' }) };
+      if (m === 'eth_call') return { ok: true, json: async () => ({ result: '0x0000000000000000000000000000000000000000000000000000000005f5e100' }) };
+      if (m === 'eth_estimateGas') return { ok: true, json: async () => ({ result: '0x5208' }) };
+      if (m === 'eth_sendRawTransaction') {
+        broadcasts.push({ chain: 'base', raw: body.params[0] });
+        return { ok: true, json: async () => ({ result: '0x' + 'ab'.repeat(32) }) };
+      }
+    }
+    if (String(url).includes('sol.offline.invalid')) {
+      if (m === 'getLatestBlockhash') return { ok: true, json: async () => ({ result: { value: { blockhash: wSol.address } } }) };
+      if (m === 'getBalance') return { ok: true, json: async () => ({ result: { value: 5000000000 } }) };
+      if (m === 'getTokenAccountsByOwner') {
+        return {
+          ok: true,
+          json: async () => ({
+            result: {
+              value: [{
+                pubkey: wSol.address,
+                account: { data: { parsed: { info: { mint: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', tokenAmount: { uiAmountString: '42.5', amount: '42500000', decimals: 6 } } } } }
+              }]
+            }
+          })
+        };
+      }
+      if (m === 'sendTransaction') {
+        broadcasts.push({ chain: 'solana', raw: body.params[0] });
+        return { ok: true, json: async () => ({ result: 'SolSigMock111111111111111111111111111111111' }) };
+      }
+    }
+    throw new Error(`unexpected mock rpc ${url} ${m}`);
+  });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-approvals-'));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const srv = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const erc = await sessionCall('wallet_tokens', { name: 'base-ops', tokens: ['0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'] }, sockPath);
+    assert.equal(erc.tokens.length, 1);
+    const spl = await sessionCall('wallet_tokens', { name: 'sol-ops' }, sockPath);
+    assert.ok(spl.tokens.some((tk) => tk.amount === '42.5'));
+
+    const readCall = await sessionCall('chain_call', { wallet: 'base-ops', method: 'eth_chainId', params: [] }, sockPath);
+    assert.equal(readCall.result, '0x2105');
+
+    await assert.rejects(
+      () => sessionCall('wallet_propose_tx', { name: 'eth-watch', to: '0x000000000000000000000000000000000000dEaD', amount: '0.01' }, sockPath),
+      /watch-only/
+    );
+
+    const p1 = await sessionCall('wallet_propose_tx', {
+      name: 'base-ops',
+      to: '0x000000000000000000000000000000000000dEaD',
+      amount: '0.01',
+      agent: 'claude',
+      reason: 'Send 0.01 ETH on Base'
+    }, sockPath);
+    assert.equal(p1.proposal_id, 1);
+    assert.equal(p1.status, 'pending_owner_approval');
+    assert.equal(p1.simulation_ok, true);
+    assert.equal(broadcasts.length, 0);
+
+    const p2 = await sessionCall('wallet_propose_tx', {
+      name: 'sol-ops',
+      to: wSol.address,
+      amount: '0.1',
+      agent: 'codex',
+      reason: 'Send 0.1 SOL'
+    }, sockPath);
+    assert.equal(p2.proposal_id, 2);
+    assert.equal(p2.simulation_ok, true);
+    assert.equal((await pingSession(sockPath)).pending_approvals, 2);
+
+    const ex1 = await sessionCall('wallet_approve', { id: 1 }, sockPath);
+    assert.equal(ex1.proposal.status, 'executed');
+    assert.equal(ex1.proposal.result.tx_hash, '0x' + 'ab'.repeat(32));
+    assert.ok(broadcasts[0].raw.startsWith('0x02'));
+
+    const ex2 = await sessionCall('wallet_approve', { id: 2 }, sockPath);
+    assert.equal(ex2.proposal.status, 'executed');
+    assert.equal(ex2.proposal.result.tx_hash, 'SolSigMock111111111111111111111111111111111');
+    assert.equal(broadcasts.length, 2);
+
+    const listed = await sessionCall('wallet_proposals', { status: 'executed' }, sockPath);
+    assert.equal(listed.total, 2);
+    assert.ok(!JSON.stringify(listed).includes(evmKeyHex));
+    assert.ok(!JSON.stringify(listed).includes(solSeedHex));
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

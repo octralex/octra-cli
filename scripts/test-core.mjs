@@ -29,10 +29,26 @@ import {
   wrapEpochForMember,
   wrapEpochWithPassword
 } from '../lib/crypto.mjs';
+import {
+  buildSolanaTransferTx,
+  encodeErc20Call,
+  evmAddressFromPriv,
+  keccak256,
+  parseDecimalUnits,
+  parseSolanaSecret,
+  privToEvmPub64,
+  signEvmPersonalMessage,
+  signEvmTx1559,
+  signSecp256k1,
+  signSolanaMessage,
+  signSolanaWireTx,
+  verifySecp256k1
+} from '../lib/chains.mjs';
 import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
-import { generateExternalWallet, normalizeChain } from '../lib/wallets.mjs';
+import { parseMiniFlags } from '../lib/tui.mjs';
+import { executeReadOnlyChainCall, generateExternalWallet, importExternalWallet, normalizeChain } from '../lib/wallets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = path.join(ROOT, 'cli', 'cloud.mjs');
@@ -102,15 +118,89 @@ test('devnet/mainnet network resolution, OCT unit helpers, and external chain wa
   assert.equal(sol.chain, 'solana');
   assert.ok(normalizeChain('solana').validateAddress(sol.address));
 
+  const evm = generateExternalWallet('base');
+  assert.equal(evm.chain, 'base');
+  assert.ok(normalizeChain('base').validateAddress(evm.address));
+
   const oct = generateExternalWallet('octra');
   assert.ok(CIRCLE_RE.test(oct.address));
   assert.ok(normalizeChain('evm').validateAddress('0x000000000000000000000000000000000000dEaD'));
   assert.ok(normalizeChain('btc').validateAddress('bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4'));
 });
 
-test('session daemon and 15-tool MCP server enforce secret policies and wallet opacity', async () => {
+test('zero-dep EVM (Keccak, secp256k1, EIP-55, EIP-1559) and Solana (import, transfer, wire tx) cryptography', async () => {
+  assert.equal(keccak256('').toString('hex'), 'c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470');
+  assert.equal(keccak256('transfer(address,uint256)').toString('hex').slice(0, 8), 'a9059cbb');
+  assert.equal(encodeErc20Call('balanceOf', '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf').slice(0, 10), '0x70a08231');
+
+  const priv1 = Buffer.from('0000000000000000000000000000000000000000000000000000000000000001', 'hex');
+  assert.equal(evmAddressFromPriv(priv1), '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+  const impEvm = importExternalWallet({ chain: 'base', secretInput: '0x' + priv1.toString('hex') });
+  assert.equal(impEvm.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+
+  const pub1 = privToEvmPub64(priv1);
+  const digest = keccak256('octracloud-secp256k1-vector');
+  const sig = signSecp256k1(digest, priv1);
+  assert.equal(verifySecp256k1(digest, sig.r, sig.s, pub1), true);
+  assert.equal(verifySecp256k1(keccak256('tampered'), sig.r, sig.s, pub1), false);
+
+  const pmsg = signEvmPersonalMessage(priv1, 'Approve Base call');
+  assert.equal(pmsg.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+  assert.equal(pmsg.signature.length, 132);
+
+  const tx = signEvmTx1559(priv1, {
+    chainId: 8453,
+    nonce: 3,
+    maxPriorityFeePerGas: 1000000000n,
+    maxFeePerGas: 2000000000n,
+    gasLimit: 21000n,
+    to: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+    value: parseDecimalUnits('0.01', 18),
+    data: '0x'
+  });
+  assert.ok(tx.raw_tx.startsWith('0x02'));
+  assert.equal(tx.tx_hash.length, 66);
+
+  const sol = parseSolanaSecret('0x' + '22'.repeat(32));
+  const impJson = importExternalWallet({ chain: 'solana', secretInput: JSON.stringify(Array.from(sol.keypair64)) });
+  assert.equal(impJson.address, sol.address);
+  const bad64 = Buffer.from(sol.keypair64);
+  bad64[63] ^= 1;
+  assert.throws(() => parseSolanaSecret(JSON.stringify(Array.from(bad64))), /does not match seed/);
+
+  const solMsg = signSolanaMessage(sol.seed32, 'hello solana');
+  assert.equal(solMsg.address, sol.address);
+  assert.ok(solMsg.signature_b58.length >= 64);
+
+  const solTx = buildSolanaTransferTx({
+    seed32: sol.seed32,
+    toAddress: sol.address,
+    lamports: parseDecimalUnits('0.25', 9),
+    recentBlockhash: sol.address
+  });
+  const resigned = signSolanaWireTx({ seed32: sol.seed32, txB64: solTx.raw_b64 });
+  assert.equal(resigned.signature, solTx.signature);
+
+  await assert.rejects(
+    () => executeReadOnlyChainCall({ chain: 'base', method: 'eth_sendRawTransaction', params: ['0x02'] }),
+    /read-only allowlist/
+  );
+  await assert.rejects(
+    () => executeReadOnlyChainCall({ chain: 'solana', method: 'sendTransaction', params: ['AAAA'] }),
+    /read-only allowlist/
+  );
+
+  const parsed = parseMiniFlags(['codex', '--handoff', '1', '--claim', '--print', 'Run this prompt']);
+  assert.equal(parsed.opts.claim, true);
+  assert.equal(parsed.opts.print, true);
+  assert.equal(parsed.opts.handoff, '1');
+  assert.deepEqual(parsed.pos, ['codex', 'Run this prompt']);
+});
+
+test('session daemon and 20-tool MCP server enforce secret policies, wallet opacity, and approval queue', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-test-'));
   const sockPath = path.join(tmpDir, 'session.sock');
+  const privHex = '0x' + '00'.repeat(31) + '01';
   const fakeClient = {
     circleId: generateWallet().address,
     rpcUrl: 'https://devnet.octrascan.io/rpc',
@@ -123,9 +213,24 @@ test('session daemon and 15-tool MCP server enforce secret policies and wallet o
     async listSecrets() { return { total: 2, secrets: [{ sid: 1, name: 'evm/treasury', kind: 'wallet', policy: 'owner-only' }, { sid: 2, name: 'api/demo', kind: 'secret', policy: 'agent-readable' }] }; },
     async getSecret(name, { callerRole }) {
       if (name === 'evm/treasury' && callerRole === 'agent') throw new Error('access denied: owner-only');
+      if (name === 'evm/treasury') {
+        return {
+          sid: 1,
+          name: 'evm/treasury',
+          kind: 'wallet',
+          chain: 'base',
+          address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+          policy: 'owner-only',
+          value: JSON.stringify({ format: 'evm-privkey-hex', private_key_hex: privHex })
+        };
+      }
       return { sid: 2, name, policy: 'agent-readable', value: 'demo-token-123' };
     },
-    async listWallets() { return { total: 1, wallets: [{ sid: 1, name: 'evm/treasury', chain: 'evm', address: '0x000000000000000000000000000000000000dEaD', policy: 'owner-only' }] }; }
+    async listWallets() { return { total: 1, wallets: [{ sid: 1, name: 'evm/treasury', chain: 'base', address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', has_signer: true, policy: 'owner-only' }] }; },
+    async signWalletMessage(name, message) {
+      const signed = signEvmPersonalMessage(Buffer.from(privHex.slice(2), 'hex'), message);
+      return { wallet: name, chain: 'base', ...signed };
+    }
   };
 
   const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
@@ -154,19 +259,30 @@ test('session daemon and 15-tool MCP server enforce secret policies and wallet o
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'cloud_wallet_list', arguments: {} } }) + '\n');
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'cloud_get_secret', arguments: { name: 'evm/treasury' } } }) + '\n');
     mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'cloud_get_secret', arguments: { name: 'api/demo' } } }) + '\n');
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'cloud_wallet_propose_sign', arguments: { name: 'evm/treasury', message: 'Login to DEX', agent: 'claude', reason: 'Auth challenge' } } }) + '\n');
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'cloud_wallet_proposals', arguments: { status: 'pending' } } }) + '\n');
 
-    for (let i = 0; i < 40 && responses.length < 5; i++) {
+    for (let i = 0; i < 40 && responses.length < 7; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     mcp.kill();
-    assert.equal(responses.length, 5);
+    assert.equal(responses.length, 7);
     assert.equal(responses[0].result.serverInfo.name, 'octracloud');
-    assert.equal(responses[1].result.tools.length, 15);
-    assert.match(responses[2].result.content[0].text, /0x000000000000000000000000000000000000dEaD/);
+    assert.equal(responses[1].result.tools.length, 20);
+    assert.match(responses[2].result.content[0].text, /0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf/);
     assert.equal(responses[3].result.isError, true);
     assert.match(responses[3].result.content[0].text, /access denied/);
     assert.equal(responses[4].result.isError, undefined);
     assert.match(responses[4].result.content[0].text, /demo-token-123/);
+    assert.match(responses[5].result.content[0].text, /pending_owner_approval/);
+    assert.match(responses[6].result.content[0].text, /Login to DEX/);
+    assert.ok(!responses[6].result.content[0].text.includes(privHex));
+
+    assert.equal((await pingSession(sockPath)).pending_approvals, 1);
+    const approved = await sessionCall('wallet_approve', { id: 1 }, sockPath);
+    assert.equal(approved.proposal.status, 'executed');
+    assert.equal(approved.proposal.result.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+    assert.equal((await pingSession(sockPath)).pending_approvals, 0);
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

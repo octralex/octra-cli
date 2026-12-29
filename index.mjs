@@ -76,7 +76,7 @@ export {
 export { executeIntent, parseIntent, tryParseIntent } from './lib/intents.mjs';
 export { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from './lib/playbook.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
-export { Rpc, Signer } from './lib/rpc.mjs';
+export { normalizePrivacyClass, Rpc, Signer } from './lib/rpc.mjs';
 export {
   executeReadOnlyChainCall,
   EXTERNAL_CHAINS,

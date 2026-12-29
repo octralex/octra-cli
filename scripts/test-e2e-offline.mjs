@@ -261,7 +261,7 @@ test('rollover migrates 52 members, vaults, active contexts, handoffs, and secre
   });
 
   const password = generatePassphrase();
-  const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath });
+  const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath, privacyClass: 'public' });
   for (let i = 0; i < 51; i++) await client.addMember({ addr: mkAddr(101 + i) });
   await client.putContext({ slot: 'review/rollover', body: 'Carry forward' });
   await client.putSecret({ name: 'ops/key', policy: 'owner-only', value: 'sec-val-123' });
@@ -363,7 +363,7 @@ test('rollover retries transient blob read, aborts on persistent blob failure, p
 
   const password = generatePassphrase();
   const wallet = generateWallet();
-  const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet, password, wasmPath });
+  const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet, password, wasmPath, privacyClass: 'public' });
   const bigBody = 'M'.repeat(42000) + '🚀';
   await client.putContext({ slot: 'docs/big', body: bigBody });
   await client.putContext({ slot: 'docs/old', body: 'archived note', archive: true });
@@ -535,7 +535,7 @@ test('rollover refuses source without write_seq and recovers from missed receipt
     });
 
     const password = generatePassphrase();
-    const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath });
+    const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath, privacyClass: 'public' });
     await client.putContext({ slot: 'docs/state', body: 'kept' });
     const reopen = () => AgentCloudClient.unlock({ rpcUrl, circleId: parentId, password, handle: 'owner' });
     return { client, parentId, childId, parent, child, hook, reopen };
@@ -670,7 +670,7 @@ test('rollover rejects incomplete read_only metadata, recovers late-confirmed se
     });
 
     const password = generatePassphrase();
-    const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath });
+    const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath, privacyClass: 'public' });
     await client.putContext({ slot: 'docs/state', body: 'kept' });
     return { parentId, childId, parent, child, client, hook };
   }
@@ -1303,4 +1303,79 @@ test('CLI octra model set/show/clear and approval-gated octra compute work clean
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('scoped rollover refuses before locking parent, privacy class validates strictly, and public rollover updates agents.md circle ID', async (t) => {
+  const { normalizePrivacyClass } = await import('../lib/rpc.mjs');
+  const { seedStarterContexts } = await import('../lib/wizard.mjs');
+  const wasmPath = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+  assert.equal(normalizePrivacyClass('Public'), 'public');
+  assert.equal(normalizePrivacyClass('SCOPED'), 'scoped');
+  assert.throws(() => normalizePrivacyClass('invalid-mode'), /unsupported privacy class/i);
+
+  const parentId = mkAddr(191);
+  const childId = mkAddr(192);
+  const parent = new MockHost();
+  const child = new MockHost();
+  parent.spawnReturn = childId;
+  const hosts = new Map([[parentId, parent], [childId, child]]);
+  const rpcUrl = 'https://rollover-guard.invalid';
+  let writeCalls = 0;
+
+  t.mock.method(Rpc.prototype, 'call', async () => ({ error: { message: 'offline' } }));
+  t.mock.method(Rpc.prototype, 'viewJson', async (id, method, args) => hosts.get(id).viewJson(method, args));
+  t.mock.method(Signer.prototype, 'deployWasmCircle', async (_w, { privacyClass } = {}) => ({
+    ok: true,
+    circle_id: parentId,
+    privacy_class: normalizePrivacyClass(privacyClass)
+  }));
+  t.mock.method(Signer.prototype, 'circleCall', async function (id, method, args) {
+    writeCalls += 1;
+    const r = hosts.get(id).update(this.address, method, args);
+    return { ok: r.code === 0, receipt_return: r.value, receipt_error: `WASM ${r.code}` };
+  });
+
+  const pw = generatePassphrase();
+  const depScoped = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password: pw, wasmPath, privacyClass: 'scoped' });
+  const beforeWrites = writeCalls;
+  await assert.rejects(() => depScoped.client.rollover(wasmPath), /public Circles/i);
+  assert.equal(writeCalls, beforeWrites);
+  assert.equal(parent.viewJson('get_meta').read_only, false);
+  assert.equal(parent.viewJson('get_meta').archived, false);
+
+  const parent2 = new MockHost();
+  const child2 = new MockHost();
+  const p2 = mkAddr(193);
+  const c2 = mkAddr(194);
+  parent2.spawnReturn = c2;
+  hosts.set(p2, parent2);
+  hosts.set(c2, child2);
+  t.mock.method(Signer.prototype, 'deployWasmCircle', async (_w, { privacyClass } = {}) => ({
+    ok: true,
+    circle_id: p2,
+    privacy_class: normalizePrivacyClass(privacyClass)
+  }));
+
+  const depPublic = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password: pw, wasmPath, privacyClass: 'Public' });
+  assert.equal(depPublic.privacy_class, 'public');
+  await seedStarterContexts(depPublic.client, { privacyClass: 'public', circleId: p2 });
+  const origPlaybook = await depPublic.client.getContext('agents.md');
+  await depPublic.client.putContext({
+    slot: 'agents.md',
+    title: origPlaybook.title,
+    body: origPlaybook.body + '\n- custom owner rule\n',
+    tags: origPlaybook.tags,
+    pin: true,
+    expectedRev: origPlaybook.rev
+  });
+
+  const unlockedUnverified = await AgentCloudClient.unlock({ rpcUrl, circleId: p2, handle: 'owner', password: pw });
+  await assert.rejects(() => unlockedUnverified.rollover(wasmPath), /unable to verify/i);
+  assert.equal(parent2.viewJson('get_meta').read_only, false);
+
+  const rolled = await depPublic.client.rollover(wasmPath);
+  assert.equal(rolled.next_circle, c2);
+  const migratedPlaybook = await depPublic.client.getContext('agents.md');
+  assert.ok(migratedPlaybook.body.includes(`- Circle ID: ${c2}`));
+  assert.ok(migratedPlaybook.body.includes('- custom owner rule'));
 });

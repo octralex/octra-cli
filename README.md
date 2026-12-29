@@ -17,7 +17,7 @@ octra
 
 You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.mjs` in place of `octra` to run that revision.
 
-Create a workspace, enter the Circle ID and password of an existing one, or select **3** and press **Enter** to explore offline. Devnet uses test OCT. Mainnet uses real OCT. Creating a Circle generates or imports a wallet, waits for funding, then deploys the bundled Circle program. Keep the password and Circle ID in a password manager. The primary wallet is called `octra` and pays for Circle writes.
+Create a workspace, enter the Circle ID and password of an existing one, or select **3** and press **Enter** to explore offline. Devnet uses test OCT. Mainnet uses real OCT. Creating a Circle generates or imports a wallet, waits for funding, then deploys the bundled Circle program (`--privacy scoped` by default; pass `--privacy public` for password-only join or shard rollover). Save all three recovery items in a password manager: your workspace password, Circle ID, and (for default private `scoped` Circles) the password-encrypted `V2:` recovery vault shown after deployment. The primary wallet is called `octra` and pays for Circle writes.
 
 Connect installed agents during setup or later under **agents**. Claude Code, Codex and Antigravity use MCP. Kimi uses its skill and the CLI. Agent connections are local to the machine where the CLI runs.
 
@@ -59,7 +59,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 ## Privacy and approvals
 
-- New Circles deploy as `scoped` (`native_sealed` + `sealed_read`) by default: hidden and owner-only onchain, read via signed `octra_circleViewAuth`. Save your password-encrypted `V2:` recovery vault with your Circle ID and password to unlock on another machine (`octra join --circle <id> --vault V2:...`). Pass `--privacy public` on `init` or `deploy` only if you want a multi-member or password-only-join Circle.
+- New Circles deploy as `scoped` (`native_sealed` + `sealed_read`) by default: hidden and owner-only onchain, read via signed `octra_circleViewAuth`. Save all three recovery items (password, Circle ID, and encrypted `V2:` vault) to unlock on another machine (`octra join --circle <id> --vault V2:...`). Pass `--privacy public` on `init` or `deploy` for a multi-member or password-only-join Circle. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
 - A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
 - Launching an agent can send decrypted notes and handoffs to the provider. Keep credentials out of prompts and shared memory. Enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.

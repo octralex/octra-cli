@@ -15,7 +15,7 @@ import { executeIntent, signatureReview, tryParseIntent } from '../lib/intents.m
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
-import { Rpc } from '../lib/rpc.mjs';
+import { normalizePrivacyClass, Rpc, Signer } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
   DEFAULT_SOCK,
@@ -24,7 +24,9 @@ import {
   pingSession,
   runSessionDaemonFromStdin,
   saveLocalConfig,
-  sessionCall
+  saveWorkspaceConfig,
+  sessionCall,
+  updateWorkspaceVault
 } from '../lib/session.mjs';
 import { promptUnlock, promptPassword, startInlineSpinner, startInteractiveShell } from '../lib/tui.mjs';
 import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
@@ -305,6 +307,7 @@ async function main() {
   if (cmd === 'deploy') {
     const wallet = loadWalletOpt(opts);
     if (!wallet) throw new Error('--wallet <file.json> required to deploy (or run "octra init" for guided setup)');
+    const privacyClass = normalizePrivacyClass(opts.privacy || 'scoped');
     const { network, rpcUrl, net } = resolveTarget(opts);
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
@@ -313,33 +316,41 @@ async function main() {
       const confirm = await promptPassword('Confirm workspace password: ');
       if (confirm !== password) throw new Error('passwords do not match');
     }
+    const cloudName = opts.name || 'Octra Workspace';
     const deployed = await AgentCloudClient.deployNew({
       rpcUrl, network,
       wallet,
       wasmPath,
       password,
-      privacyClass: opts.privacy || 'scoped',
-      name: opts.name || 'Octra Workspace',
+      privacyClass,
+      name: cloudName,
       description: opts.desc || 'Encrypted Octra Circle for intents, shared memory, handoffs, secrets, and multi-chain wallets',
       handle: opts.handle || 'owner',
       ownerLabel: opts.label || 'owner'
     });
-    const cfg = loadLocalConfig();
-    const nextCfg = {
-      ...cfg,
+    saveWorkspaceConfig({
       network,
       rpc_url: rpcUrl,
       circle_id: deployed.circle_id,
-      privacy_class: deployed.privacy_class,
+      privacy_class: deployed.privacy_class || privacyClass,
       ...(deployed.vault_v2 ? { vault_v2: deployed.vault_v2 } : {}),
+      cloud_name: cloudName,
       handle: deployed.handle,
       owner: deployed.owner,
       deployed_at: new Date().toISOString(),
-      setup_complete: true
-    };
-    delete nextCfg.pending_setup_circle;
-    delete nextCfg.pending_setup_network;
-    saveLocalConfig(nextCfg);
+      setup_complete: false,
+      pending_setup_circle: deployed.circle_id,
+      pending_setup_network: network
+    });
+    await seedStarterContexts(deployed.client, {
+      cloudName,
+      handle: deployed.handle,
+      networkId: network,
+      rpcUrl,
+      circleId: deployed.circle_id,
+      owner: deployed.owner,
+      privacyClass: deployed.privacy_class || privacyClass
+    });
     if (opts.unlock) {
       await spawnUnlockDaemon(deployed.client, Number(opts.ttl || 1800));
     }
@@ -347,7 +358,7 @@ async function main() {
       ok: true,
       network,
       circle_id: deployed.circle_id,
-      privacy_class: deployed.privacy_class,
+      privacy_class: deployed.privacy_class || privacyClass,
       rpc_url: rpcUrl,
       owner: deployed.owner,
       handle: deployed.handle,
@@ -367,21 +378,18 @@ async function main() {
     const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Workspace password: ');
     const client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle });
     const st = await client.getStatus();
-    const cfg = loadLocalConfig();
-    const nextCfg = {
-      ...cfg,
+    saveWorkspaceConfig({
       network,
       rpc_url: rpcUrl,
       circle_id: client.circleId,
+      ...(client.privacyClass ? { privacy_class: client.privacyClass } : {}),
       ...(vaultV2 ? { vault_v2: vaultV2 } : {}),
+      cloud_name: st.info?.name || '',
       handle: client.handle || handle,
       owner: st.meta.owner,
       joined_at: new Date().toISOString(),
       setup_complete: true
-    };
-    delete nextCfg.pending_setup_circle;
-    delete nextCfg.pending_setup_network;
-    saveLocalConfig(nextCfg);
+    });
     if (opts.unlock !== false) {
       await spawnUnlockDaemon(client, Number(opts.ttl || 1800));
     }
@@ -470,10 +478,13 @@ async function main() {
         await verifyRpcNetwork(new Rpc(rpcUrl), net);
       }
       await seedStarterContexts(client, {
-        cloudName: cfg.cloud_name || 'My Octra Workspace',
+        cloudName: cfg.cloud_name || 'my octra workspace',
         handle: cfg.handle || client.handle || 'owner',
         networkId: network,
-        circleId: client.circleId
+        rpcUrl,
+        circleId: client.circleId,
+        owner: cfg.owner || client.signer?.address || '',
+        privacyClass: cfg.privacy_class || client.privacyClass || 'scoped'
       });
     }
     if (process.stdin.isTTY && process.stdout.isTTY && typeof client.exportSessionState === 'function') {
@@ -610,14 +621,15 @@ async function main() {
   if (cmd === 'playbook') {
     const sub = pos[1] || 'show';
     const { cfg, network, rpcUrl, circleId, handle } = resolveTarget(opts);
+    const sameCircle = cfg.circle_id === circleId;
     const body = buildAgentsPlaybook({
-      cloudName: cfg.cloud_name || 'my octra workspace',
+      cloudName: (sameCircle ? cfg.cloud_name : '') || 'my octra workspace',
       networkId: network,
       rpcUrl,
       circleId,
       handle: handle || 'owner',
-      owner: cfg.owner || '',
-      privacyClass: cfg.privacy_class || 'scoped'
+      owner: sameCircle ? cfg.owner || '' : '',
+      privacyClass: sameCircle ? cfg.privacy_class || 'scoped' : 'scoped'
     });
     if (sub === 'show' || sub === 'print') {
       if (opts.json) printOut({ slot: AGENTS_PLAYBOOK_SLOT, body }, true);
@@ -1020,18 +1032,73 @@ async function main() {
     const { rpcUrl } = resolveTarget(opts);
     if (sub === 'info') {
       const rpc = new Rpc(rpcUrl);
-      const res = await rpc.call('octra_circle_info', [targetCircle]);
-      printOut(res?.result ?? res, true);
-      return;
+      try {
+        const res = await rpc.circleInfo(targetCircle);
+        printOut(res, true);
+        return;
+      } catch (plainErr) {
+        if (activeSock && activeSock.rpc_url === rpcUrl) {
+          const res = await session('circle_info', { circleId: targetCircle });
+          printOut(res, true);
+          return;
+        }
+        const wallet = loadWalletOpt(opts);
+        if (wallet) {
+          const signer = new Signer(rpc, wallet);
+          const res = await rpc.circleInfo(targetCircle, signer);
+          printOut(res, true);
+          return;
+        }
+        const { cfg } = resolveTarget(opts);
+        const hasCred = Boolean(
+          opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD ||
+          (cfg.circle_id && (cfg.circle_id === targetCircle || opts.vault))
+        );
+        if (hasCred) {
+          const client = await getUnlockedClient({ ...opts, circle: opts.circle || cfg.circle_id || targetCircle });
+          const res = await client.rpc.circleInfo(targetCircle, client.signer);
+          printOut(res, true);
+          return;
+        }
+        throw new Error(`${plainErr.message} (for private scoped Circles, run "octra unlock" or pass --wallet / workspace password)`);
+      }
     }
     if (sub === 'view') {
       const method = pos[3] || opts.method;
       if (!method) throw new Error('usage: octra circle view <circle_id> <method> [--params \'[...]\']');
       const params = opts.params ? JSON.parse(opts.params) : [];
+      const args = Array.isArray(params) ? params : [params];
       const rpc = new Rpc(rpcUrl);
-      const res = await rpc.viewJson(targetCircle, method, Array.isArray(params) ? params : [params]);
-      printOut(res, true);
-      return;
+      try {
+        const res = await rpc.viewJson(targetCircle, method, args);
+        printOut(res, true);
+        return;
+      } catch (plainErr) {
+        if (activeSock && activeSock.rpc_url === rpcUrl) {
+          const res = await session('circle_view', { circleId: targetCircle, method, params: args });
+          printOut(res, true);
+          return;
+        }
+        const wallet = loadWalletOpt(opts);
+        if (wallet) {
+          const signer = new Signer(rpc, wallet);
+          const res = await rpc.viewJson(targetCircle, method, args, signer);
+          printOut(res, true);
+          return;
+        }
+        const { cfg } = resolveTarget(opts);
+        const hasCred = Boolean(
+          opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD ||
+          (cfg.circle_id && (cfg.circle_id === targetCircle || opts.vault))
+        );
+        if (hasCred) {
+          const client = await getUnlockedClient({ ...opts, circle: opts.circle || cfg.circle_id || targetCircle });
+          const res = await client.rpc.viewJson(targetCircle, method, args, client.signer);
+          printOut(res, true);
+          return;
+        }
+        throw new Error(`${plainErr.message} (for private scoped Circles, run "octra unlock" or pass --wallet / workspace password)`);
+      }
     }
     if (sub === 'call') {
       const method = pos[3] || opts.method;
@@ -1182,10 +1249,7 @@ async function main() {
     const client = await getUnlockedClient(opts);
     const nextPw = opts['new-password'] || process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('New workspace password (12+ chars): ');
     const res = await client.changePassword(nextPw);
-    if (res?.vault_v2) {
-      const cfg = loadLocalConfig();
-      if (cfg.circle_id === client.circleId) saveLocalConfig({ ...cfg, vault_v2: res.vault_v2 });
-    }
+    if (res?.vault_v2) updateWorkspaceVault(client.circleId, res.vault_v2);
     printOut(res, true);
     return;
   }
@@ -1221,7 +1285,7 @@ async function main() {
     const res = await client.rollover(opts.wasm || DEFAULT_WASM);
     const cfg = loadLocalConfig();
     if (!cfg.circle_id || cfg.circle_id === res.prev_circle) {
-      saveLocalConfig({ ...cfg, circle_id: res.next_circle });
+      saveLocalConfig({ ...cfg, circle_id: res.next_circle, privacy_class: 'public' });
     }
     printOut(res, true);
     return;

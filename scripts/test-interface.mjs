@@ -857,4 +857,43 @@ test('tagging an agent makes it the sticky recipient until switched and shows it
     feed: [{ kind: 'you / claude code', text: 'hi' }, { kind: 'claude code', text: 'hello' }]
   });
   assert.equal(restored.activeAgent, 'claude');
+
+  const lateReply = createWorkspace({
+    feed: [
+      { kind: 'you / claude code', text: 'review docs' },
+      { kind: 'you / codex', text: 'check tests' },
+      { kind: 'codex', text: 'tests finished' },
+      { kind: 'claude code', text: 'docs reviewed' }
+    ]
+  });
+  assert.equal(lateReply.activeAgent, 'codex');
+
+  const { loadActiveAgent, saveActiveAgent, saveWorkspaceConfig, loadLocalConfig, updateWorkspaceVault } = await import('../lib/session.mjs');
+  const circleA = 'oct' + '1'.repeat(44);
+  const circleB = 'oct' + '2'.repeat(44);
+  saveWorkspaceConfig({ network: 'devnet', circle_id: circleA, cloud_name: 'Iris', privacy_class: 'scoped', vault_v2: 'vault-a' });
+  saveActiveAgent(circleA, 'agy');
+  assert.equal(loadActiveAgent(circleA), 'agy');
+  assert.equal(createWorkspace({ circleId: circleA, feed: [{ kind: 'you / codex', text: 'older' }] }).activeAgent, 'agy');
+  saveActiveAgent(circleA, 'onchain');
+  assert.equal(createWorkspace({ circleId: circleA, feed: [{ kind: 'you / codex', text: 'older' }] }).activeAgent, 'codex');
+  assert.equal(createWorkspace({ circleId: circleA, computeModel: { circle_id: circleB }, feed: [{ kind: 'you / codex', text: 'older' }] }).activeAgent, 'onchain');
+  saveActiveAgent(circleA, 'agy');
+  assert.equal(updateWorkspaceVault(circleA, 'vault-a2'), true);
+  assert.equal(loadLocalConfig().vault_v2, 'vault-a2');
+  assert.equal(updateWorkspaceVault(circleB, 'wrong-circle'), false);
+  assert.equal(loadLocalConfig().vault_v2, 'vault-a2');
+  saveWorkspaceConfig({ network: 'devnet', circle_id: circleB, cloud_name: 'Orchid' });
+  assert.equal(loadLocalConfig().vault_v2, undefined);
+  assert.equal(loadLocalConfig().privacy_class, undefined);
+  assert.equal(loadLocalConfig().cloud_name, 'Orchid');
+  assert.equal(loadActiveAgent(circleA), 'agy');
+
+  const recipient = '0x' + 'a'.repeat(40);
+  assert.equal(parseIntent('send 1 ETH on base to ' + recipient + ' with data 0x1234').data, '0x1234');
+  assert.equal(parseIntent('send 1 ETH to ' + recipient + ' on base with data 0x1234').data, '0x1234');
+  assert.equal(parseIntent('send 1 ETH to ' + recipient + ' with data 0x1234 on base from studio').data, '0x1234');
+  for (const mod of ['from', 'on', 'via', 'data', 'with data']) {
+    assert.throws(() => parseIntent('send 1 ETH to alex ' + mod), /missing/i);
+  }
 });

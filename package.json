@@ -1,6 +1,6 @@
 {
   "name": "octra-cli",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "zero-dependency octra cli, js sdk, built-in wallet & intent engine, and encrypted onchain agent workspace (circles, handoffs, secrets vault, and eth/solana wallets across claude code, codex, kimi, and antigravity).",
   "type": "module",
   "license": "MIT",

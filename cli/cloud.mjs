@@ -20,7 +20,7 @@ import {
   saveLocalConfig,
   sessionCall
 } from '../lib/session.mjs';
-import { promptPassword, startInteractiveShell } from '../lib/tui.mjs';
+import { printUnlockPortal, promptPassword, startInlineSpinner, startInteractiveShell } from '../lib/tui.mjs';
 import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
@@ -238,17 +238,20 @@ async function main() {
     return;
   }
   if (cmd === 'privacy') {
-    printPrivacyBriefing();
+    const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+    printPrivacyBriefing({ version: v });
     return;
   }
   if (cmd === 'init' || cmd === 'setup') {
+    const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
     const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
     const client = await runSetupWizard({
       cloudCliPath: __file,
       wasmPath: opts.wasm || DEFAULT_WASM,
       presetNetwork: presetNet,
       presetRpc: opts.rpc || '',
-      spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl)
+      spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
+      version: v
     });
     if (!opts['no-shell'] && process.stdin.isTTY) {
       await startInteractiveShell({ client, cloudCliPath: __file });
@@ -411,6 +414,9 @@ async function main() {
 
   if (!cmd || cmd === 'shell') {
     const { cfg, network, rpcUrl, net, circleId } = resolveTarget(opts);
+    const cliVer = (() => {
+      try { return fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; }
+    })();
     if (!CIRCLE_RE.test(circleId)) {
       const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
       const client = await runSetupWizard({
@@ -418,12 +424,37 @@ async function main() {
         wasmPath: opts.wasm || DEFAULT_WASM,
         presetNetwork: presetNet,
         presetRpc: opts.rpc || '',
-        spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl)
+        spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
+        version: cliVer
       });
       await startInteractiveShell({ client, cloudCliPath: __file });
       return;
     }
-    const client = await getUnlockedClient(opts);
+    const isInteractiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+    let client;
+    if (isInteractiveTty && !opts.wallet) {
+      printUnlockPortal({
+        version: cliVer,
+        workspace: cfg.cloud_name || cfg.handle || 'workspace',
+        network,
+        circleId
+      });
+      const password = (typeof opts.password === 'string' && opts.password)
+        || process.env.OCTRA_PASSWORD
+        || process.env.OCTRA_CLOUD_PASSWORD
+        || await promptPassword('  workspace password ❯ ');
+      console.log('');
+      const spin = startInlineSpinner('unlocking encrypted vault & circle keys...');
+      try {
+        client = await AgentCloudClient.unlock({ rpcUrl, circleId, password, handle: cfg.handle || opts.handle || '' });
+        spin.stop();
+      } catch (err) {
+        spin.stop();
+        throw err;
+      }
+    } else {
+      client = await getUnlockedClient(opts);
+    }
     const pendingCircle = cfg.pending_setup_circle || cfg.circle_id || '';
     const pendingNet = cfg.pending_setup_network || cfg.network || '';
     const matchesPending = cfg.setup_complete === false

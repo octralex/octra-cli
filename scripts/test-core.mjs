@@ -46,7 +46,7 @@ import {
 } from '../lib/chains.mjs';
 import { buildCloudBriefing, inspectAllAgents } from '../lib/agents.mjs';
 import * as sdk from '../index.mjs';
-import { parseIntent } from '../lib/intents.mjs';
+import { parseIntent, tryParseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { parseMiniFlags } from '../lib/tui.mjs';
@@ -238,10 +238,17 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.equal(mem.slot, 'projects/app');
 
   assert.equal(parseIntent('check balances').action, 'balances_all');
+  assert.equal(parseIntent('what is my balance?').action, 'balances_all');
+  assert.equal(parseIntent('my address').action, 'address');
+  assert.equal(parseIntent('approve 3').action, 'approve_proposal');
+  assert.equal(parseIntent('approve #3').id, 3);
+  assert.equal(parseIntent('reject 4 too high').action, 'reject_proposal');
+  assert.equal(parseIntent('reject 4 too high').reason, 'too high');
   assert.equal(parseIntent('balance octra').action, 'balance');
   assert.equal(parseIntent('list wallets').action, 'list_wallets');
   assert.equal(parseIntent('approvals').action, 'list_proposals');
   assert.equal(parseIntent('status').action, 'status');
+  assert.equal(tryParseIntent('summarize my handoffs for me'), null);
   assert.throws(() => parseIntent('do something completely unsupported'), /could not parse intent/);
 });
 
@@ -351,7 +358,7 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   assert.match(b, /infra\/ops/);
   assert.match(b, /cloud_wallet_list/);
 
-  for (const sym of ['Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559', 'parseSolanaSecret', 'importExternalWallet', 'parseIntent', 'executeIntent', 'NETWORKS']) {
+  for (const sym of ['Rpc', 'Signer', 'AgentCloudClient', 'generateWallet', 'keccak256', 'signEvmTx1559', 'parseSolanaSecret', 'importExternalWallet', 'parseIntent', 'tryParseIntent', 'executeIntent', 'NETWORKS']) {
     assert.ok(sdk[sym], `missing SDK export ${sym}`);
   }
 });

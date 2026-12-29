@@ -486,6 +486,7 @@ test('rollover refuses source without write_seq and recovers from missed receipt
   const rpcUrl = 'https://offline.invalid';
 
   async function setupPair(stripWriteSeq = false) {
+    t.mock.restoreAll();
     const parentId = mkAddr(980);
     const childId = mkAddr(981);
     const parent = new MockHost();
@@ -620,5 +621,161 @@ test('pending starter setup stays bound to its Circle and direct join validates 
     }
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('rollover rejects incomplete read_only metadata, recovers late-confirmed seals, and preserves --rpc override in recovery hints', async (t) => {
+  const wasmPath = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+
+  async function makePair(rpcUrl = 'https://override.invalid') {
+    t.mock.restoreAll();
+    const parentId = mkAddr(970);
+    const childId = mkAddr(971);
+    const parent = new MockHost();
+    const child = new MockHost();
+    parent.spawnReturn = childId;
+    const hosts = new Map([[parentId, parent], [childId, child]]);
+    const hook = {};
+
+    t.mock.method(Rpc.prototype, 'call', async (op, params) => {
+      if (op !== 'circle_view') throw new Error('unexpected rpc call');
+      const [id, method, args] = params;
+      const read = () => hosts.get(id).viewJson(method, args);
+      return { result: { result: hook.read ? hook.read(id, method, read) : read() } };
+    });
+    t.mock.method(Signer.prototype, 'deployWasmCircle', async () => ({ ok: true, circle_id: parentId }));
+    t.mock.method(Signer.prototype, 'circleCall', async function (id, method, args) {
+      if (hook.reject?.(id, method, args)) {
+        return { ok: false, state: 'failed', receipt_error: 'write unavailable' };
+      }
+      const r = hosts.get(id).update(this.address, method, args);
+      if (r.code === 0 && hook.miss?.(id, method, args)) {
+        return { ok: false, state: 'unknown', receipt_error: 'execution receipt unavailable' };
+      }
+      return { ok: r.code === 0, receipt_return: r.value, receipt_error: `${method} WASM ${r.code}` };
+    });
+
+    const password = generatePassphrase();
+    const { client } = await AgentCloudClient.deployNew({ rpcUrl, wallet: generateWallet(), password, wasmPath });
+    await client.putContext({ slot: 'docs/state', body: 'kept' });
+    return { parentId, childId, parent, child, client, hook };
+  }
+
+  for (const mode of ['null', 'missing-flag']) {
+    const { childId, child, client, hook } = await makePair();
+    let attempts = 0;
+    let injected = false;
+    hook.reject = (id, method, args) => id === childId && method === 'set_read_only' && args[0] === 0 && ++attempts === 1;
+    hook.read = (id, method, read) => {
+      if (attempts === 1 && !injected && id === childId && method === 'get_meta') {
+        injected = true;
+        if (mode === 'null') return null;
+        const m = { ...read() };
+        delete m.read_only;
+        return m;
+      }
+      return read();
+    };
+    const res = await client.rollover(wasmPath);
+    assert.equal(res.ok, true);
+    assert.equal(attempts, 2);
+    assert.equal(child.viewJson('get_meta').read_only, false);
+  }
+
+  {
+    const { parentId, childId, child, client, hook } = await makePair();
+    let sealed = false;
+    let failedReads = 0;
+    hook.miss = (id, method) => {
+      if (id === parentId && method === 'seal_next') { sealed = true; return true; }
+      return false;
+    };
+    hook.read = (id, method, read) => {
+      if (sealed && id === parentId && method === 'get_meta' && failedReads < 3) {
+        failedReads += 1;
+        throw new Error('temporary read interruption');
+      }
+      return read();
+    };
+    const res = await client.rollover(wasmPath);
+    assert.equal(res.ok, true);
+    assert.equal(res.next_circle, childId);
+    assert.equal(failedReads, 3);
+    assert.equal(child.viewJson('get_meta').read_only, false);
+  }
+
+  {
+    const { parentId, childId, client, hook } = await makePair('https://override.invalid');
+    hook.reject = (id, method, args) => id === childId && method === 'set_read_only' && args[0] === 0;
+    let err = null;
+    try { await client.rollover(wasmPath); } catch (e) { err = e; }
+    assert.ok(err);
+    assert.ok(!err.message.includes('https://override.invalid'));
+    const cmd = err.message.match(/"octracloud (set-read-only [^"]+)"/)?.[1];
+    assert.ok(cmd && cmd.includes(`--circle ${childId}`) && cmd.includes('--rpc <original-rpc>'));
+
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-recover-'));
+    try {
+      fs.writeFileSync(path.join(tmpHome, 'config.json'), JSON.stringify({
+        network: 'devnet',
+        rpc_url: 'https://saved.invalid',
+        circle_id: parentId
+      }));
+      const args = cmd.split(/\s+/).map((a) => (a === '<original-rpc>' ? 'https://override.invalid' : a));
+      const res = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import path from 'node:path';
+        import { AgentCloudClient } from './lib/client.mjs';
+        globalThis.fetch = async () => { throw new Error('offline'); };
+        AgentCloudClient.unlock = async ({ rpcUrl, circleId }) => ({
+          async setReadOnly(flag) { return { rpcUrl, circleId, flag }; }
+        });
+        process.argv = [process.execPath, path.resolve('cli/cloud.mjs'), ...${JSON.stringify(args)}];
+        await import('./cli/cloud.mjs');
+      `], { cwd: ROOT, encoding: 'utf8', timeout: 6000, env: { HOME: tmpHome, OCTRA_CLOUD_HOME: tmpHome, PATH: process.env.PATH } });
+      assert.equal(res.stderr, '');
+      assert.deepEqual(JSON.parse(res.stdout), { rpcUrl: 'https://override.invalid', circleId: childId, flag: false });
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  }
+});
+
+test('pending setup resume verifies chain ID when shell replaces RPC endpoint', () => {
+  for (const [chain, expectSeed] of [['octra-devnet-9871-cluster', true], ['octra-mainnet', false]]) {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-rpc-resume-'));
+    try {
+      const cfgFile = path.join(tmpHome, 'config.json');
+      fs.writeFileSync(cfgFile, JSON.stringify({
+        circle_id: CHILD,
+        network: 'devnet',
+        rpc_url: 'https://initial.invalid',
+        handle: 'owner',
+        setup_complete: false,
+        pending_setup_circle: CHILD,
+        pending_setup_network: 'devnet'
+      }));
+      const res = spawnSync(process.execPath, ['--input-type=module', '-e', `
+        import path from 'node:path';
+        import { AgentCloudClient } from './lib/client.mjs';
+        import { Rpc } from './lib/rpc.mjs';
+        globalThis.fetch = async () => { throw new Error('offline'); };
+        Rpc.prototype.runtimeVersion = async () => { console.log('CHAIN_CHECK'); return { chain_id: '${chain}' }; };
+        AgentCloudClient.unlock = async ({ circleId }) => ({
+          circleId, handle: 'owner', signer: { address: '${OWNER}' },
+          async getContext(slot) { return slot === 'memory/charter' ? { slot } : null; },
+          async putContext({ slot }) { console.log('SEEDED:' + slot); },
+          getStatus() { throw new Error('OPENED_DASHBOARD'); }
+        });
+        process.argv = [process.execPath, path.resolve('cli/cloud.mjs'), 'shell', '--devnet', '--rpc', 'https://other.invalid'];
+        await import('./cli/cloud.mjs');
+      `], { cwd: ROOT, encoding: 'utf8', timeout: 6000, env: { HOME: tmpHome, OCTRA_CLOUD_HOME: tmpHome, PATH: process.env.PATH } });
+      assert.ok(res.stdout.includes('CHAIN_CHECK'));
+      assert.equal(res.stdout.includes('SEEDED:memory/decisions'), expectSeed);
+      const after = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+      assert.equal(after.setup_complete, expectSeed);
+      if (!expectSeed) assert.match(res.stderr, /custom RPC endpoint/);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   }
 });

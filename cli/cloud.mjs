@@ -371,7 +371,7 @@ async function main() {
   }
 
   if (!cmd || cmd === 'shell') {
-    const { cfg, network, circleId } = resolveTarget(opts);
+    const { cfg, network, rpcUrl, net, circleId } = resolveTarget(opts);
     if (!CIRCLE_RE.test(circleId)) {
       const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
       const client = await runSetupWizard({
@@ -392,6 +392,10 @@ async function main() {
       && pendingCircle === client.circleId
       && (!pendingNet || pendingNet === network);
     if (matchesPending) {
+      const rpcChanged = Boolean(opts.rpc || process.env.OCTRA_CLOUD_RPC) && rpcUrl !== (cfg.rpc_url || '');
+      if (rpcChanged) {
+        await verifyRpcNetwork(new Rpc(rpcUrl), net);
+      }
       await seedStarterContexts(client, {
         cloudName: cfg.cloud_name || 'My Private Agent Cloud',
         handle: cfg.handle || client.handle || 'owner',

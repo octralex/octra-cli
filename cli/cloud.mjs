@@ -28,6 +28,8 @@ import {
   verifyRecoveryRestore,
   writeRecoveryFile
 } from '../lib/recovery.mjs';
+import { markdownCommand, runRecordCommand } from '../lib/records-command.mjs';
+import { workspaceOperation } from '../lib/workspace-ops.mjs';
 import { resumeSummaryFields, summarizeResumeWork } from '../lib/resume.mjs';
 import { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
 import { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from '../lib/rpc.mjs';
@@ -56,7 +58,7 @@ const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
-  'allow-local-tools',
+  'allow-local-tools', 'original', 'expand-once', 'history',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
   'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'chat', 'yes', 'propose'
 ]);
@@ -198,6 +200,8 @@ async function main() {
     console.log(`octra ${v}`);
     return;
   }
+  const prepared = markdownCommand(pos, opts);
+  if (prepared?.preview) return;
   if (cmd === 'demo' || opts.demo) {
     const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
     await startInteractiveShell({ demo: true, showChat: Boolean(opts.chat), forceRepl, version });
@@ -792,6 +796,13 @@ async function main() {
     direct ||= await getUnlockedClient(clientOpts);
     return fallbackFn(direct);
   };
+
+  const runWorkspace = async req => {
+    if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal Octra session');
+    if (req.options?.expandOnce && activeSock) throw new Error('lock the current session before authorizing a paid expansion');
+    return callOp('workspace_record', req, c => workspaceOperation(c, req));
+  };
+  if (await runRecordCommand(pos, opts, runWorkspace, prepared)) return;
 
   const sessionWorkspace = (scope = '') => {
     const call = (op, params) => session(op, scope ? { ...params, callerScope: scope } : params);

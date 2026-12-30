@@ -193,3 +193,11 @@ export {
   signExternalMessage,
   validateRecipientSyntax
 } from './lib/wallets.mjs';
+export { CAPTURE_SCHEMA, parseHandoffMarkdown, formatHandoffMarkdown } from './lib/handoff-markdown.mjs';
+export { previewHandoff, importHandoffMarkdown, readHandoffMarkdown } from './lib/records.mjs';
+export { circleCapacity, prepareSpace } from './lib/circle-storage.mjs';
+export { createCheckout, syncCheckout } from './lib/git-checkout.mjs';
+export { checkoutFiles } from './lib/checkout-files.mjs';
+export { workspaceOperation } from './lib/workspace-ops.mjs';
+export { planEntry, saveEntry, searchRecords } from './lib/work-journal.mjs';
+export { refreshCheckout } from './lib/git-checkout.mjs';

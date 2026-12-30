@@ -24,7 +24,8 @@
   },
   "bin": {
     "octra-cli": "cli/cloud.mjs",
-    "octra": "cli/cloud.mjs"
+    "octra": "cli/cloud.mjs",
+    "git-remote-octra": "cli/git-remote-octra.mjs"
   },
   "files": [
     "LICENSE",
@@ -54,7 +55,7 @@
     "ethereum"
   ],
   "scripts": {
-    "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs scripts/test-e2e-offline.mjs scripts/test-interface.mjs scripts/test-v060.mjs",
+    "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs scripts/test-e2e-offline.mjs scripts/test-interface.mjs scripts/test-v060.mjs scripts/test-native.mjs",
     "build:wasm": "./program/build.sh"
   }
 }

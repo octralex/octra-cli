@@ -42,6 +42,58 @@ One thread, one recipient per message. Type `@` to choose the next speaker. Chat
 
 Use `/cron` to save encrypted routines to the Circle and inspect honest runner status (**No runner connected**, **Local crontab**, or **Runner status unknown**). Saved schedules never execute by themselves until a runner is connected.
 
+## A shared notebook, powered by Egregore
+
+Open `/records` to find work, answer a question, save a finding, or pick up a quest. `/dashboard` collects pending work. `/activity` shows recent entries. `/deep-reflect receipt` looks for matching words across active work, original handoffs and linked Circles. The results cite notes, line numbers or handoff IDs. Search runs in the unlocked client. No model, GitHub account or second workspace setup is required.
+
+| You want to | In Octra |
+|---|---|
+| Record a decision, finding or pattern | `/reflect` |
+| Leave someone a question | `/ask`, then find the answer in `/records` |
+| Explore a question over time | `/quest`, then select it under pending work to contribute or finish |
+| Keep a task out of cloud tools | `/todo`. Other members with workspace keys can still read it. |
+| Bring in a handoff | `/handoffs import`, then review and choose archive or queue |
+| Take one out | Select a handoff, choose **export Markdown**, then review the text |
+| Review activity in a shell | `octra records find receipt --history` or `octra help records` |
+
+### Hand off work offline
+
+```sh
+octra handoff preview request.md
+octra handoff import request.md
+octra handoff export 12 --out result.md
+octra handoff export 12 --original --out original.md
+```
+
+The first two commands only preview. To save onchain, repeat `import` with `--save <review-code>` using the displayed code. The code binds the source bytes and routing choice. Check the active workspace before saving. Changes require a fresh preview. The CLI recognizes addressed `egregore-capture/v1` handoffs, older `from` and `to` headers, and ordinary Markdown headers. It reads routing fields from a subset of front matter and preserves the full UTF-8 original, including unfamiliar fields and line endings. Each original is limited to 2 MiB.
+
+The preview shows who can read the record and whether a job will be queued. `gemini` routes to `agy`. Use `--archive` to keep only the original. Multiple recipients, FYIs and completed work default to archive. Use `--to <handle>` to select an assignee explicitly. A saved job appears in handoffs. Opening it to run is a separate choice. The current export includes progress and evidence. `--original` recovers the exact imported bytes. Use a Circle number and job ID such as `1:12` to read past work, or the full source digest to read an archived original. Exports are readable files and existing paths are preserved.
+
+### Open a local Git checkout
+
+The Circle holds your shared notes and tasks. Git is optional. A checkout creates a new private directory containing **readable Markdown**. Keep it on a trusted device. The checkout grants no new agent access to that directory.
+
+```sh
+octra checkout my-work
+cd my-work
+git status
+octra checkout refresh
+octra push
+```
+
+- The first checkout takes shared notes and handoffs from the linked Circles. It excludes wallet material, the vault, device chat, schedules and local-only notes. Later checkouts start at the last saved `main`. Use `octra checkout refresh` to review newer native records. Repeat with `--apply <code>` to apply them locally, then inspect `git diff` and `git status`. Committed local files can be replaced after review. No files are deleted by refresh.
+- Commit local changes normally. `octra push` reviews a fast-forward update. Repeat with `--save <code>` to encrypt and save it in the Circle. **All included commit versions, messages and author identities are stored.** Keep secrets out of the whole history. The reference advances only after verifying the encrypted pack. Stale updates require a fetch and reconciliation.
+- Sharing with agents is explicit. Use `octra checkout share memory/charter.md` to review one committed note, then repeat with the displayed `--save` code. Use `octra handoff import` for a job. A Git push by itself hands no new task to an agent.
+- With Git and the installed helper on your PATH, use `octra unlock --no-shell` and `git clone octra://<original-address>/memory`, `git fetch` or `git pull --ff-only`. Standard Git clones follow your own file permissions. The helper supports one SHA-1 `main` branch. Each push accepts up to 256 commits, 2 MiB of packed objects and 32 MiB of distinct reviewed text. Only regular UTF-8 Markdown in workspace paths is allowed. Force pushes and branch deletion are disabled.
+
+### Follow linked Circles
+
+`/capacity` or `octra capacity` shows the active Circle and the space in use. The original address follows successor links on unlock. Finished jobs and archived originals stay on earlier Circles. Open and claimed jobs, their Markdown, current notes, membership and vault data follow the active workspace.
+
+Supported saves check the program's tracked storage before writing. Above 85% of the reported limit or the CLI deployment target, the command stops by default. With the workspace locked, an owner can add `--expand-once` to an approved handoff import, record write, checkout share or Git push. This permits **one paid rollover when needed**. It uses multiple transactions to spawn, copy, verify and link the successor. Rollover costs are additional to the save preview. The CLI checks space again after linking. Reopen the original address to recover after interruption and check execution receipts before retrying.
+
+Expansion requires a compatible public Circle. Scoped and unverified Circles stay in place. This client follows up to 64 Circles. The trigger runs on eligible saves and never schedules a background service. Bytes are a planning estimate. Real fees, storage and transaction execution depend on the network.
+
 ## Inside the workspace
 
 | Control | What it does |
@@ -245,3 +297,5 @@ npm test
 ## License
 
 MIT
+
+**Powered by Egregore** · Text workflow conventions and addressed handoff format adapted from [Egregore](https://github.com/egregore-labs/egregore). Copyright (c) 2026 Egregore Labs. [MIT permission notice](lib/EGREGORE-LICENSE).

@@ -23,6 +23,26 @@ Create a workspace, enter the Circle ID and password of an existing one, or sele
 
 Connect installed agents during setup or later under **agents**. Claude Code, Codex and Antigravity use MCP. Kimi uses its skill and the CLI. Agent connections are local to the machine where the CLI runs.
 
+## Shared chat
+
+One thread, one recipient per message. Type `@` to choose the next speaker. The last reply stays in view when space allows. Press Enter on a name to switch, or add a message to send a turn.
+
+```text
+@claude Design a tip jar Circle. Who can withdraw?
+@codex Build that and test both roles.
+@gemini Review the tests and tell me what is missing.
+```
+
+The selected agent stays active. Each turn can carry an excerpt of the last 20 entries from this device. Other agents see recent replies when you address them. They do not listen in the background. Cloud agents skip `@local` turns. The endpoint configured for `@local` can receive both shared and local turns. Check that endpoint before sending private work.
+
+**Ctrl+G** previews the chat excerpt for the highlighted recipient. **Esc** returns to your draft. Circle notes and handoffs load separately. **Ctrl+N** starts a new chat after confirmation. It writes a reset time to `chat/session` on the Circle. Other devices apply it when they refresh. The transcript stays off the Circle. Saved work, previous Circle records and provider history stay intact.
+
+### Give the work a finish line
+
+Use `/handoffs new` to assign a task, describe the result you expect and link a note. **Save to queue** leaves a job open. **Save and run now** starts the selected agent in chat and requests a claim. Open **4 Handoffs** to see the recorded status, check the agent's notes or continue the job. A chat reply alone does not mark a job done. Check the commit, test result or transaction receipt before accepting the work.
+
+Use `/cron` to save a routine to the Circle. Running it on a schedule requires a separate runner with access to the workspace and agent. Export the instructions for an always-on host. Saving a schedule alone does not start a runner.
+
 ## Inside the workspace
 
 | Control | What it does |
@@ -36,13 +56,13 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit |
 | `/encrypt`, `/decrypt`, `/stealth`, `/claim` | Manage Octra encrypted PVAC balance and scan/claim incoming stealth OCT (public + encrypted balances always shown) |
 | `/history [wallet]` | Inspect recent activity, transaction IDs and explorer links |
-| `/model` | Switch models across ALL providers (fastest lowest-tier models enabled by default; Octra Private Onchain marked coming soon) |
-| `/local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
-| `@local`, `@claude`, `@codex`, `@<custom> <prompt>` | Switch active chat recipient or send a prompt. Cloud agents share recent chat, memory and handoffs; `@local` stays isolated |
+| `/model` | Choose a provider model or reasoning effort. Octra private onchain models are coming soon |
+| `/model local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
+| `@local`, `@claude`, `@codex`, `@<custom> <prompt>` | Choose who replies or send a message with context |
 | `Ctrl+G` or `/chat` | Preview the exact chat excerpt for the next agent without sending or losing your draft |
-| `Ctrl+N`, `/clear` or `/new` | Clear shared chat context via a confirmed Circle boundary tx (`chat/session`) so all agents and devices start fresh |
+| `Ctrl+N`, `/clear` or `/new` | Confirm a new chat. Other devices apply the reset on refresh |
 | `/handoffs new`, `4 handoffs` | Create, save & run now, claim, checkpoint and complete tasks (`open -> claimed -> done`) |
-| `/cron` | Schedule autonomous handoff sweepers, install local crontab, or export VPS / Cloud Routine guides |
+| `/cron` | Save routines, review schedules or export runner instructions |
 | `3 agents` -> `n` (`add your own (advanced)`) | Register any custom CLI or OpenAI-compatible harness + copyable self-setup init prompt |
 | `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |
 | Up/down, Enter | Select an item, `+ add wallet` / `+ add your own (advanced)` / `+ new ...`, and open actions |
@@ -55,13 +75,13 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `/lock` | End the matching local agent session and quit |
 | Ctrl+C | Leave the interface. An existing local agent session can stay open |
 
-Plain text on Home goes straight to the active agent, with current model and context % shown in the header and prompt bar. Try Octra-native prompts without slash commands: `"build a minimal rust #![no_std] wasm_v1 Octra Circle program for escrow and test it"`, `"audit this repo and create a handoff to codex"`, or `"design a minimalist single-file web app and host it in an Octra Circle"`. Use **3 Agents** to stop a running prompt or change model tier.
+Plain text on Home goes to the active agent. Try "build an escrow Circle and test its release conditions" or "design a website and show me how to host it in a Circle". Use **3 Agents** to stop a prompt or change a model. A `~` before the remaining context percentage means it is estimated. Codex's low, medium and high presets change reasoning effort. Use `/help` for the in-app guide.
 
 Use `octra help` for the command map, `octra help wallet` for a topic or `octra help all` for the full list. Piped commands that return structured data keep JSON output. Use `--json` for the same format in a terminal.
 
 ### Local models
 
-Start Ollama, LM Studio, llama.cpp or MLX, then use `/local` to find a running model. From a shell, run `octra local detect`, then `octra local set --model <name> --url <endpoint>`. Use `octra local show` to verify the saved endpoint. Set `--max-rounds 0` for chat without tools. The default is 8 rounds. Run `octra run local --handoff 12` to include task 12 and its linked notes. Add `--claim` only if you want to claim that task onchain before the model runs.
+Start Ollama, LM Studio, llama.cpp or MLX, then use `/model local` to find a running model. From a shell, run `octra local detect`, then `octra local set --model <name> --url <endpoint>`. Use `octra local show` to verify the saved endpoint. Set `--max-rounds 0` for chat without tools. The default is 8 rounds. Run `octra run local --handoff 12` to include task 12 and its linked notes. Add `--claim` only if you want to claim that task onchain before the model runs.
 
 `@local` sends prompts and included notes or handoffs to the configured endpoint. For inference on this machine, choose a loopback endpoint backed by an on-device model. A remote endpoint receives the same request context. In **3 Memory**, choose **local-only** for a note intended for you and `@local`. Attaching it to a new handoff selects `@local` and shows the visibility before you save.
 

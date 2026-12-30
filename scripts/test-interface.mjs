@@ -1291,7 +1291,7 @@ test('v0.5.0 slash commands are alphabetical with zero agents, agents stay fixed
   const { commands, readyAgents } = await import('../lib/workspace.mjs');
   const labels = commands.map(c => c.cmd);
   assert.deepEqual(labels, [...labels].sort((a, b) => a.localeCompare(b)));
-  for (const agentCmd of ['claude', 'codex', 'kimi', 'antigravity', 'agy', 'onchain']) {
+  for (const agentCmd of ['claude', 'codex', 'kimi', 'antigravity', 'agy', 'local', 'onchain']) {
     assert.ok(!labels.includes(agentCmd), 'unexpected agent slash command: ' + agentCmd);
   }
   for (const privCmd of ['encrypt', 'decrypt', 'stealth', 'claim', 'clear', 'new', 'cron', 'model']) {
@@ -1469,6 +1469,7 @@ test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient
   const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
   const picker = plain(frame(viewApp, t, 100, 24).join('\n'));
   assert.match(picker, /who replies next/);
+  assert.match(picker, /@codex.*Both tests passed/);
   assert.match(picker, /4 messages.*@claude/);
   viewApp.activeAgent = 'claude';
   assert.deepEqual(jumpList(viewApp).map(c => c.label), names);
@@ -1477,4 +1478,126 @@ test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient
   assert.match(thread, /you .*@claude.*Design a tip jar/);
   assert.match(thread, /@codex.*Both tests passed/);
   assert.match(thread, /shared chat.*4 messages.*@claude.*ctrl\+g/);
+});
+
+test('shared chat applies a remote reset once and excludes replies from the old session', async () => {
+  const { loadChatHistory } = await import('../lib/session.mjs');
+  const app = demoWorkspace();
+  app.demo = false;
+  app.activeAgent = 'codex';
+  const circleId = 'oct' + 'R'.repeat(44);
+  const body = JSON.stringify({ session_epoch: 2, cleared_at: '2025-01-02T00:00:00Z' });
+  let finish;
+  const actions = createActions(app, {
+    client: {
+      circleId, signer: { address: 'oct' + 'A'.repeat(44) },
+      async getStatus() { return app.status; },
+      async listContexts() { return { contexts: [{ slot: 'chat/session', body }] }; },
+      async listHandoffs() { return { handoffs: [] }; },
+      async listSecrets() { return { secrets: [] }; },
+      primaryOctraWalletMeta() { return app.wallets[0]; }
+    },
+    draw() {}, open() {}, notify() {}, busy() {},
+    launch() { return new Promise(resolve => { finish = resolve; }); },
+    feed(kind, text) { app.feed.push({ kind, text, ts: '2025-01-01T00:00:00Z' }); }
+  });
+  await actions.submit('review the old draft');
+  assert.equal(app.runs.size, 1);
+  app.history = ['old draft'];
+  app.contextUsage.set('codex', { used: 215 });
+  app.input = field('unsent draft');
+  app.feed.push({ kind: 'claude code', text: 'new result', ts: '2025-01-03T00:00:00Z' });
+  await actions.refresh(false, false);
+  assert.equal(app.input.text, 'unsent draft');
+  assert.deepEqual(app.history, []);
+  assert.equal(app.contextUsage.size, 0);
+  assert.deepEqual(loadChatHistory(circleId).map(m => m.text), ['new result']);
+  app.history = ['new command'];
+  finish({ code: 0, stdout: 'late result' });
+  await delay(10);
+  await actions.refresh(false, false);
+  assert.deepEqual(app.feed.map(m => m.text), ['new result']);
+  assert.deepEqual(app.history, ['new command']);
+  assert.equal(app.runs.size, 0);
+});
+
+test('a reset without Circle confirmation preserves the local conversation', async () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  app.feed = exampleChat();
+  app.history = ['draft one'];
+  const actions = createActions(app, {
+    client: { async clearChatContext() { return { ok: false }; } },
+    confirm: async () => true, busy() {}, notify() {},
+    clearFeed() { assert.fail('unexpected clear'); }
+  });
+  await actions.submit('/new');
+  assert.deepEqual(app.feed, exampleChat());
+  assert.deepEqual(app.history, ['draft one']);
+  assert.equal(app.chatSession, null);
+});
+
+test('run now sends the selected handoff and its claim to local and custom endpoints', async () => {
+  for (const id of ['local', 'paper']) {
+    const app = demoWorkspace();
+    app.demo = false;
+    app.localModel = { model: 'small', url: 'http://127.0.0.1:11434/v1' };
+    app.customAgents = [{
+      id: 'paper', label: 'Paper', installed: true, authenticated: true,
+      manifest: { type: 'openai', url: 'https://offline.invalid/v1', default_model: 'sample' }
+    }];
+    app.tab = 'handoffs';
+    app.handoffs = [{ hid: 24, title: 'test a Circle', ctx_slots: ['build'], status: 'open', to_agent: id }];
+    const answers = ['run_now', id];
+    const calls = [];
+    let approvals = 0;
+    const actions = createActions(app, {
+      client: {}, pick: async () => answers.shift(),
+      confirm: async () => { approvals++; return true; },
+      open(tab) { app.tab = tab; }, draw() {}, notify() {}, busy() {}, feed() {},
+      runLocal(args) { calls.push(args); return Promise.resolve({ code: 0, stdout: 'tests passed' }); }
+    });
+    await actions.activate();
+    assert.equal(approvals, 1);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].handoffId, 24);
+    assert.equal(calls[0].claim, true);
+    assert.match(calls[0].prompt, /test a Circle/);
+    if (id === 'paper') assert.equal(calls[0].callerScope, 'cloud');
+    assert.equal(app.focusHandoff, 24);
+    assert.equal(app.tab, 'home');
+    await delay(10);
+  }
+});
+
+test('the active agent stays visible in large rosters and an unknown balance stays distinct from zero', async () => {
+  const { encryptedBalanceText } = await import('../lib/workspace.mjs');
+  const app = demoWorkspace();
+  app.customAgents = Array.from({ length: 12 }, (_, i) => ({
+    id: 'tool' + i, label: 'tool' + i, authenticated: true, installed: true, manifest: { type: 'openai' }
+  }));
+  app.activeAgent = 'tool11';
+  const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  const lines = plain(frame(app, t, 94, 24).join('\n')).split('\n');
+  assert.ok(lines.some(line => /> . tool11/.test(line)));
+  app.status.encrypted_balance = null;
+  app.status.encrypted_status = 'unavailable';
+  assert.match(encryptedBalanceText(app), /unavailable/);
+  app.status.encrypted_status = 'zero';
+  assert.equal(encryptedBalanceText(app), 'enc 0 OCT');
+  app.status.balance = '8.456789';
+  app.status.encrypted_balance = '2.125';
+  for (const tab of sections) {
+    app.tab = tab;
+    const text = plain(frame(app, t, 79, 24).join('\n'));
+    assert.ok(text.includes('8.456789') && text.includes('2.125'), tab);
+  }
+});
+
+test('routine schedules accept ranges and reject out-of-range times and zero steps', async () => {
+  const { validateCronExpr } = await import('../lib/routines.mjs');
+  for (const spec of ['*/15 * * * *', '0 9-17/2 * * 1-5', '5,35 0 * * 0,7']) assert.equal(validateCronExpr(spec), spec);
+  for (const spec of ['*/0 * * * *', '60 * * * *', '0 24 * * *', '0 2 * 13 *', '0 9 * * 8', '0 17-9 * * *']) {
+    assert.throws(() => validateCronExpr(spec), undefined, spec);
+  }
 });

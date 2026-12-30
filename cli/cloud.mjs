@@ -670,6 +670,39 @@ async function main() {
     return fallbackFn(direct);
   };
 
+  const sessionWorkspace = (scope = '') => {
+    const call = (op, params) => session(op, scope ? { ...params, callerScope: scope } : params);
+    return {
+      circleId: activeSock.circle_id,
+      rpcUrl: activeSock.rpc_url,
+      network: resolveTarget(clientOpts).network,
+      handle: activeSock.handle,
+      signer: { address: activeSock.address },
+      getContext: slot => call('ctx_get', { slot }),
+      listContexts: params => call('ctx_list', params),
+      putContext: params => call('ctx_put', params),
+      getHandoff: hid => call('handoff_get', { hid, includeNotes: true }),
+      listHandoffs: params => call('handoff_list', params),
+      claimHandoff: (hid, params) => call('handoff_claim', { hid, ...params })
+    };
+  };
+  const endpointTurn = async (custom, task, fallback = null) => {
+    const config = custom ? {
+      url: custom.url,
+      model: getAgentModel(custom.id, { customAgents: [custom] }),
+      label: custom.name,
+      max_tool_rounds: 8
+    } : parseLocalModelConfig(loadLocalConfig().local_model);
+    if (!config) throw new Error('no local model configured (run "octra local set --model <name>" or "octra local detect")');
+    const useSession = activeSock && !config.token_secret;
+    const client = useSession ? sessionWorkspace(custom ? 'cloud' : '') : fallback || await getUnlockedClient(opts);
+    return runLocalModelTurn({
+      config, client, ...task,
+      ...(custom ? { agentId: custom.id, callerScope: 'cloud' } : {}),
+      sessionSock: activeSock ? activeSocketPath() : null
+    });
+  };
+
   if (cmd === 'do' || cmd === 'intent') {
     const text = (typeof opts.intent === 'string' && opts.intent) ? opts.intent : pos.slice(1).join(' ').trim();
     if (!text) {
@@ -783,7 +816,7 @@ async function main() {
 
   if (cmd === 'cron') {
     const sub = pos[1] || 'ls';
-    const client = await getUnlockedClient(opts);
+    const client = activeSock ? sessionWorkspace() : await getUnlockedClient(opts);
     const { routines, rev } = await loadRoutines(client);
     if (sub === 'ls' || sub === 'list') {
       printOut({ count: routines.length, routines, templates: ROUTINE_TEMPLATES.map(t => ({ id: t.id, name: t.name, schedule: t.schedule })) }, true);
@@ -829,15 +862,16 @@ async function main() {
       const id = pos[2];
       const job = id ? routines.find(r => r.id === id) : routines[0];
       if (!job) throw new Error(id ? `routine "${id}" not found` : 'no routines configured yet');
-      const prompt = `[Routine: ${job.name}] ${job.task}`;
-      let res;
-      if (job.agent === 'local') {
-        const localCfg = parseLocalModelConfig(loadLocalConfig().local_model);
-        if (!localCfg) throw new Error('no local model configured for routine');
-        res = await runLocalModelTurn({ config: localCfg, client, prompt, sessionSock: activeSock ? activeSocketPath() : null });
-      } else {
-        res = await launchAgent(job.agent, { client, sessionSock: activeSock ? activeSocketPath() : null, prompt, printMode: true, cloudCliPath: __file });
+      if (!job.enabled) {
+        printOut({ ok: true, routine: job.id, skipped: 'paused' }, true);
+        return;
       }
+      const prompt = '[Routine: ' + job.name + '] ' + job.task;
+      const custom = loadCustomAgents().find(c => c.id === job.agent && c.type === 'openai');
+      const res = job.agent === 'local' || custom
+        ? await endpointTurn(custom, { prompt }, activeSock ? null : client)
+        : await launchAgent(job.agent, { client: activeSock ? null : client, sessionSock: activeSock ? activeSocketPath() : null,
+            prompt, printMode: true, cloudCliPath: __file });
       const next = routines.map(r => r.id === job.id ? { ...r, last_run: new Date().toISOString(), last_status: res.code ? 'error' : 'ok' } : r);
       await saveRoutines(client, next, rev, client.handle || 'owner').catch(() => {});
       if (opts.json) printOut({ ok: !res.code, routine: job.id, ...res }, true);
@@ -1484,17 +1518,8 @@ async function main() {
     const rawTarget = String(pos[1] || '').toLowerCase();
     const customHit = customList.find(c => c.id === rawTarget);
     const agentId = customHit ? customHit.id : resolveAgentId(pos[1], false);
-    if (agentId === 'local') {
-      const localCfg = parseLocalModelConfig(loadLocalConfig().local_model);
-      if (!localCfg) throw new Error('no local model configured (run "octra local set --model <name>" or "octra local detect")');
-      const task = localTaskOptions(opts, pos.slice(2));
-      const client = await getUnlockedClient(opts);
-      const res = await runLocalModelTurn({
-        config: localCfg,
-        client,
-        ...task,
-        sessionSock: activeSock ? activeSocketPath() : null
-      });
+    if (agentId === 'local' || customHit?.type === 'openai') {
+      const res = await endpointTurn(customHit, localTaskOptions(opts, pos.slice(2)));
       if (opts.json) printOut(res, true);
       else console.log(res.stdout);
       if (res.code) process.exitCode = res.code;

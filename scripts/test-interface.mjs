@@ -301,15 +301,15 @@ test('signing, approvals and a reveal require confirmation, and note edits keep 
     ask: async () => 'sample text', confirm: async (title, rows) => { seen = rows; return false; },
     busy() {}, draw() {}, notify() {}, open() {}, feed() {}, pick: () => 'reveal' };
   const actions = createActions(app, ui);
-  await actions.submit('sign with octra: sample message');
+  await actions.submit('/sign octra: sample message');
   assert.equal(seen.find(([name]) => name === 'message')[1], '"sample message"');
-  await actions.submit('approve 8');
+  await actions.submit('/approve 8');
   assert.ok(seen.some(([name]) => name === 'to'));
   app.tab = 'secrets';
   await actions.activate();
   assert.equal(calls, 0);
   ui.confirm = () => true;
-  ui.pick = title => title === 'save note' ? true : 'edit';
+  ui.pick = title => title === 'note visibility' ? 'shared' : title === 'save note' ? true : 'edit';
   ui.client.primaryOctraWalletMeta = () => app.wallets[0];
   ui.client.listSecrets = async () => ({ secrets: [] });
   ui.client.getStatus = async () => ({ balance: '1' });
@@ -608,17 +608,20 @@ test('the header keeps critical state and exposes additional context at wider si
   const t = theme({ COLORTERM: 'truecolor' }, true, true);
   const app = demoWorkspace();
   const output = w => plain(frame(app, t, w, 24).join('\n'));
-  assert.match(output(79), /1 home.*2 agents.*3 handoffs.*4 memory.*5 wallets.*6 secrets.*7 approvals \(1\)/);
+  assert.match(output(79), /1 home.*2 wallets.*3 memory.*4 handoffs.*5 secrets.*6 agents.*7 approvals \(1\)/);
   const mono = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
   assert.match(frame(app, mono, 79, 24).join('\n'), /\[1 home\].*7 approvals/);
   assert.match(output(79), /devnet.*offline preview/);
+  assert.match(output(79), /38\.24 OCT/);
+  assert.match(output(79), /\/send.*\/receive/);
+  assert.match(output(79), /wallets.*latest/);
   assert.match(output(79), /1 request to review/);
-  assert.match(output(245), /claude code.*codex.*kimi.*antigravity/);
+  assert.match(output(245), /38\.24 OCT.*codex/);
   app.demo = false;
   app.activeAgent = 'onchain';
   app.session = { ttl_remaining_sec: 950 };
   app.status.meta = { key_epoch: 2 };
-  assert.match(output(245), /devnet.*personal.*ep2.*@onchain.*16m/);
+  assert.match(output(245), /devnet.*personal.*ep2.*38\.24 OCT.*@onchain.*16m/);
 });
 
 test('agent and wallet shortcuts select only relevant pending requests', () => {
@@ -847,6 +850,10 @@ test('tagging an agent makes it the sticky recipient until switched and shows it
   assert.deepEqual(calls.at(-1), ['agy', 'check handoff #1']);
 
   app.input = field('send 0.1 oct to alice');
+  assert.equal(promptRoute(app), 'antigravity');
+  app.input = field('receive oct');
+  assert.equal(promptRoute(app), 'antigravity');
+  app.input = field('/send');
   assert.equal(promptRoute(app), 'octra');
   app.input = field('/wallets');
   assert.equal(promptRoute(app), 'octra');
@@ -939,4 +946,115 @@ test('implicit OCT checks named sources in the reason before choosing the primar
   assert.deepEqual(proposed, ['octra']);
   assert.equal((await send('send 1 OCT to iris from studio for lunch today')).result.name, 'studio');
   assert.equal((await send('send 1 OCT to iris for lunch from home today')).result.name, 'octra');
+});
+
+test('agent cycling, unstuck history, plain send routing, guided /send, and /receive work end to end', async () => {
+  const keys = [];
+  const decoder = readKeys(k => keys.push(k));
+  decoder.feed('\x1b[1;2A\x1b[1;2B\x1b[1;3A\x1b[1;3B\x1b[1;9A\x1b[1;9B\x1b\x1b[A\x1b\x1b[B');
+  await delay(60);
+  decoder.stop();
+  assert.deepEqual(
+    keys.map(k => k.name),
+    ['agentprev', 'agentnext', 'agentprev', 'agentnext', 'agentprev', 'agentnext', 'agentprev', 'agentnext']
+  );
+
+  const app = demoWorkspace();
+  app.demo = false;
+  app.localModel = { url: 'http://127.0.0.1:11434/v1', model: 'qwen3:8b', label: 'qwen3:8b' };
+  app.computeModel = { circle_id: 'oct' + '9'.repeat(44), label: 'qwen3' };
+  app.activeAgent = 'codex';
+  const launched = [];
+  const shown = [];
+  const pickedMenus = [];
+  const preparedArgs = [];
+  const actions = createActions(app, {
+    client: {
+      circleId: 'oct' + '1'.repeat(44),
+      prepareWalletTx: async params => {
+        preparedArgs.push(params);
+        return { wallet: params.name, chain: 'octra-devnet', address: app.wallets[0].address, prepared: { amount: params.amount, unit: 'OCT', to: params.to, family: 'octra', simulation_ok: true } };
+      }
+    },
+    feed() {},
+    open(tab) { app.tab = tab; },
+    draw() {},
+    notify() {},
+    busy() {},
+    info(title, desc, rows) { shown.push({ title, desc, rows }); },
+    pick: async (title, options) => {
+      pickedMenus.push({ title, options });
+      if (title.startsWith('send / choose wallet')) return options[0].value;
+      if (title.startsWith('send / recipient')) return options[1].value;
+      return options[0]?.value;
+    },
+    ask: async (title) => title.includes('amount') ? '0.25' : 'octDestAddr',
+    confirm: async () => false,
+    launch: async (id, { prompt }) => {
+      launched.push([id, prompt]);
+      return { code: 0, stdout: 'queued' };
+    }
+  });
+
+  app.input = field('draft message');
+  actions.cycleAgent(1);
+  assert.equal(app.activeAgent, 'agy');
+  assert.equal(app.input.text, 'draft message');
+  actions.cycleAgent(1);
+  assert.equal(app.activeAgent, 'onchain');
+  actions.cycleAgent(1);
+  assert.equal(app.activeAgent, 'local');
+  actions.cycleAgent(-1);
+  assert.equal(app.activeAgent, 'onchain');
+
+  app.input = field('@codex');
+  app.historyPos = -1;
+  assert.ok(jumpList(app).some(item => item.label === '@codex'));
+  app.historyPos = 0;
+  assert.deepEqual(jumpList(app), []);
+  app.input = field('/send');
+  assert.deepEqual(jumpList(app), []);
+  app.historyPos = -1;
+  app.input = field('@loc');
+  assert.equal(jumpList(app)[0]?.label, '@local');
+  app.input = field('');
+
+  await actions.submit('/receive octra');
+  const rec = shown.at(-1);
+  assert.match(rec.title, /receive and fund \/ octra/);
+  assert.ok(rec.rows.some(([k, v]) => k === 'address' && v === app.wallets[0].address));
+  assert.ok(rec.rows.some(([k, v]) => k === 'explorer' && v.includes('devnet.octrascan.io/address.html?addr=')));
+
+  await actions.submit('/send');
+  const recMenu = pickedMenus.find(m => m.title.startsWith('send / recipient'));
+  assert.ok(recMenu);
+  assert.ok(recMenu.options.some(o => o.value === 'octDemoStagingAddressForOfflinePreviewOnly'));
+  assert.equal(preparedArgs.at(-1).to, 'octDemoStagingAddressForOfflinePreviewOnly');
+  assert.equal(preparedArgs.at(-1).amount, '0.25');
+
+  const octTarget = 'oct' + '5'.repeat(44);
+  await actions.submit('/send 0.5 oct to ' + octTarget);
+  assert.equal(preparedArgs.at(-1).name, 'octra');
+  assert.equal(preparedArgs.at(-1).to, octTarget);
+  assert.equal(preparedArgs.at(-1).amount, '0.5');
+
+  await assert.rejects(actions.submit('/send 1 eth from ghost to 0x' + 'a'.repeat(40)), /not found/);
+  await assert.rejects(actions.submit('/send ' + octTarget + ' 0'), /positive decimal/);
+
+  app.activeAgent = 'codex';
+  await actions.submit('send 0.1 oct to alice');
+  await delay(10);
+  assert.deepEqual(launched, [['codex', 'send 0.1 oct to alice']]);
+
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  const viewApp = demoWorkspace();
+  viewApp.memory.push({ cid: 9, slot: 'private/keys-plan', title: 'Private plan', tags: ['local-only'], rev: 1, body: 'local secret context' });
+  viewApp.tab = 'memory';
+  viewApp.cursor.memory = viewApp.memory.length - 1;
+  assert.match(plain(frame(viewApp, t, 105, 30).join('\n')), /local-only/);
+
+  viewApp.handoffs.push({ hid: 99, from_agent: 'owner', to_agent: 'local', title: 'Private task', private: true, status: 'open', priority: 'normal', summary: 'stay local' });
+  viewApp.tab = 'handoffs';
+  viewApp.cursor.handoffs = viewApp.handoffs.length - 1;
+  assert.match(plain(frame(viewApp, t, 105, 30).join('\n')), /local-only/);
 });

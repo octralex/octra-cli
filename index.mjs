@@ -1,4 +1,4 @@
-export { AgentCloudClient, splitUtf8ByByteBudget } from './lib/client.mjs';
+export { AgentCloudClient, isLocalOnlyContext, isLocalOnlyHandoff, LOCAL_ONLY_TAG, splitUtf8ByByteBudget } from './lib/client.mjs';
 export {
   b58Decode,
   b58Encode,
@@ -74,6 +74,16 @@ export {
   verifyValidatorSetProof
 } from './lib/compute.mjs';
 export { executeIntent, parseIntent, tryParseIntent } from './lib/intents.mjs';
+export {
+  DEFAULT_LOCAL_PROBES,
+  isLoopbackUrl,
+  normalizeLocalBaseUrl,
+  openAiToolsFromMcp,
+  parseLocalModelConfig,
+  probeLocalRuntimes,
+  runLocalModelTurn,
+  validateLocalModelConfig
+} from './lib/local-model.mjs';
 export { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from './lib/playbook.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
 export { normalizePrivacyClass, Rpc, Signer } from './lib/rpc.mjs';

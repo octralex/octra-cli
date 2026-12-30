@@ -8,10 +8,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
-import { AgentCloudClient } from '../lib/client.mjs';
+import { AgentCloudClient, LOCAL_ONLY_TAG } from '../lib/client.mjs';
 import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
 import { executeIntent, signatureReview, tryParseIntent } from '../lib/intents.mjs';
+import { parseLocalModelConfig, probeLocalRuntimes, runLocalModelTurn, validateLocalModelConfig } from '../lib/local-model.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
@@ -36,7 +37,7 @@ const ROOT = path.resolve(path.dirname(__file), '..');
 const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 
 const BOOL_FLAGS = new Set([
-  'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print',
+  'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
   'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'yes', 'propose'
 ]);
@@ -205,7 +206,9 @@ async function main() {
       const cfgNow = loadLocalConfig();
       await startInteractiveShell({
         client, cloudCliPath: __file, version: v, network: client.network, workspace: cfgNow.cloud_name,
+        privacyClass: client.privacyClass || cfgNow.privacy_class || '',
         computeModel: parseComputeModelConfig(cfgNow.compute_model),
+        localModel: parseLocalModelConfig(cfgNow.local_model),
         forceRepl
       });
     }
@@ -248,6 +251,41 @@ async function main() {
     const results = targets.map((id) => unwireAgentIntegration(id));
     printOut(results, true);
     return;
+  }
+  if (cmd === 'local') {
+    const sub = pos[1] || 'show';
+    if (sub === 'detect' || sub === 'probe') {
+      const found = await probeLocalRuntimes();
+      printOut({ detected: found.length, runtimes: found }, true);
+      return;
+    }
+    if (sub === 'show' || sub === 'get') {
+      const localModel = parseLocalModelConfig(loadLocalConfig().local_model);
+      printOut({ configured: Boolean(localModel), local_model: localModel }, true);
+      return;
+    }
+    if (sub === 'clear' || sub === 'rm') {
+      const cfg = loadLocalConfig();
+      delete cfg.local_model;
+      saveLocalConfig(cfg);
+      printOut({ ok: true, cleared: true }, true);
+      return;
+    }
+    if (sub === 'set') {
+      const spec = validateLocalModelConfig({
+        url: opts.url || 'http://127.0.0.1:11434/v1',
+        model: opts.model || pos[2] || '',
+        label: opts.label || opts.name || '',
+        token_secret: opts['token-secret'] || '',
+        max_tool_rounds: opts['max-rounds'],
+        allow_insecure: Boolean(opts['allow-insecure'])
+      });
+      const cfg = loadLocalConfig();
+      saveLocalConfig({ ...cfg, local_model: spec });
+      printOut({ ok: true, configured: true, local_model: spec }, true);
+      return;
+    }
+    throw new Error('usage: octra local <detect|show|set|clear> [--url http://127.0.0.1:11434/v1] [--model <name>] [--token-secret <secret>]');
   }
   if (cmd === 'model') {
     const sub = pos[1] || 'show';
@@ -435,7 +473,9 @@ async function main() {
         const cfgNow = loadLocalConfig();
         await startInteractiveShell({
           client, cloudCliPath: __file, version: cliVer, network: client.network, workspace: cfgNow.cloud_name,
+          privacyClass: client.privacyClass || cfgNow.privacy_class || '',
           computeModel: parseComputeModelConfig(cfgNow.compute_model),
+          localModel: parseLocalModelConfig(cfgNow.local_model),
           forceRepl
         });
       }
@@ -495,7 +535,9 @@ async function main() {
     }
     await startInteractiveShell({
       client, version: cliVer, network, workspace: cfg.circle_id === client.circleId ? cfg.cloud_name : '',
+      privacyClass: client.privacyClass || (cfg.circle_id === client.circleId ? cfg.privacy_class || '' : ''),
       computeModel: parseComputeModelConfig(cfg.compute_model),
+      localModel: parseLocalModelConfig(cfg.local_model),
       cloudCliPath: __file,
       forceRepl
     });
@@ -595,6 +637,21 @@ async function main() {
     return;
   }
 
+  if (cmd === 'receive' || cmd === 'fund') {
+    const { network, net } = resolveTarget(opts);
+    const st = await callOp('status', {}, (c) => c.getStatus());
+    const explorer = `${net.explorer_url}/address.html?addr=${st.address}`;
+    printOut({
+      network,
+      address: st.address,
+      balance: st.balance,
+      circle_id: st.circle_id,
+      explorer,
+      ...(network === 'mainnet' ? { docs: NETWORKS.mainnet.docs } : { rpc_url: net.rpc_url })
+    }, true);
+    return;
+  }
+
   if (cmd === 'balance') {
     const bal = await callOp('balance', {}, (c) => c.signer.balance());
     printOut(bal, true);
@@ -690,12 +747,14 @@ async function main() {
       if (!slot) throw new Error('usage: octra ctx put <slot> (--body "..." | --file <path>)');
       const body = opts.file ? fs.readFileSync(opts.file, 'utf8') : (opts.body ?? '');
       if (!body) throw new Error('provide --body "..." or --file <path>');
+      const rawTags = opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [];
+      if (opts.private && !rawTags.includes(LOCAL_ONLY_TAG)) rawTags.push(LOCAL_ONLY_TAG);
       const params = {
         slot,
         title: opts.title || '',
         summary: opts.summary || '',
         body,
-        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [],
+        tags: rawTags,
         agent: opts.agent || process.env.OCTRA_CLOUD_AGENT || 'cli',
         expectedRev: opts.rev !== undefined ? Number(opts.rev) : null,
         pin: Boolean(opts.pin),
@@ -742,7 +801,8 @@ async function main() {
         nextSteps: opts.next ? String(opts.next).split('|').map((s) => s.trim()).filter(Boolean) : [],
         refs: opts.refs ? String(opts.refs).split(',').map((s) => s.trim()).filter(Boolean) : [],
         ctxSlot: opts.ctx || '',
-        priority: opts.priority || 'normal'
+        priority: opts.priority || 'normal',
+        isPrivate: Boolean(opts.private)
       };
       const res = await callOp('handoff_create', params, (c) => c.createHandoff(params));
       printOut(res, true);
@@ -1218,7 +1278,24 @@ async function main() {
 
   if (cmd === 'run') {
     const agentId = resolveAgentId(pos[1], false);
-    if (!AGENT_IDS.includes(agentId)) throw new Error('usage: octra run <claude|codex|kimi|antigravity> [options]');
+    if (agentId === 'local') {
+      const localCfg = parseLocalModelConfig(loadLocalConfig().local_model);
+      if (!localCfg) throw new Error('no local model configured (run "octra local set --model <name>" or "octra local detect")');
+      const client = await getUnlockedClient(opts);
+      const prompt = opts.prompt || pos.slice(2).join(' ');
+      if (!prompt) throw new Error('usage: octra run local --prompt "<text>"');
+      const res = await runLocalModelTurn({
+        config: localCfg,
+        client,
+        prompt,
+        ctxSlots: opts.ctx ? String(opts.ctx).split(',').map((s) => s.trim()).filter(Boolean) : [],
+        sessionSock: activeSock ? activeSocketPath() : null
+      });
+      if (opts.json) printOut(res, true);
+      else console.log(res.stdout);
+      return;
+    }
+    if (!AGENT_IDS.includes(agentId)) throw new Error('usage: octra run <local|claude|codex|kimi|antigravity> [options]');
     const client = activeSock ? null : await getUnlockedClient(opts);
     const res = await launchAgent(agentId, {
       client,

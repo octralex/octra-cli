@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,6 +68,14 @@ import * as sdk from '../index.mjs';
 import { parseIntent, tryParseIntent } from '../lib/intents.mjs';
 import { formatOctRaw, parseOctRaw, resolveNetwork } from '../lib/networks.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
+import { LOCAL_ONLY_TAG, isLocalOnlyContext, isLocalOnlyHandoff } from '../lib/client.mjs';
+import { executeTool } from '../lib/mcp.mjs';
+import {
+  isLoopbackUrl,
+  probeLocalRuntimes,
+  runLocalModelTurn,
+  validateLocalModelConfig
+} from '../lib/local-model.mjs';
 import { deployPayloadJson } from '../lib/rpc.mjs';
 import { pkcs8FromRawEd25519, verifyEd25519 } from '../lib/crypto.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
@@ -703,4 +712,230 @@ test('Resource Compute signing, 5-key offer_id selection, dual validator-set dom
 
   assert.equal(extractComputeText('{"choices":[{"message":{"content":"hi"}}]}'), 'hi');
   assert.equal(buildModelPromptParams('hello "world"', '{"prompt":"{{prompt}}"}'), '{"prompt":"hello \\"world\\""}');
+});
+
+test('local-only isolation keeps private notes, private handoffs, and local chat invisible to cloud agents', async () => {
+  const sharedCtx = { cid: 1, rev: 1, slot: 'team/shared', title: 'Shared', tags: ['shared'], body: 'public to agents' };
+  const privateCtx = { cid: 2, rev: 1, slot: 'private/vault-plan', title: 'Private plan', tags: [LOCAL_ONLY_TAG], body: 'never send to cloud' };
+  const sharedHf = { hid: 1, status: 'open', priority: 'normal', from_agent: 'owner', to_agent: 'codex', title: 'Public task', summary: 'ok' };
+  const privateHf = { hid: 2, status: 'open', priority: 'high', from_agent: 'owner', to_agent: 'local', title: 'Private task', private: true, summary: 'local only summary' };
+
+  assert.equal(isLocalOnlyContext(sharedCtx), false);
+  assert.equal(isLocalOnlyContext(privateCtx), true);
+  assert.equal(isLocalOnlyHandoff(sharedHf), false);
+  assert.equal(isLocalOnlyHandoff(privateHf), true);
+
+  const cloudBrief = buildCloudBriefing({
+    circleId: generateWallet().address,
+    agentId: 'codex',
+    contexts: [sharedCtx, privateCtx],
+    openHandoffs: [sharedHf, privateHf],
+    recentChat: [
+      { kind: 'you / codex', text: 'shared question' },
+      { kind: 'you / local', text: 'top secret local prompt' },
+      { kind: 'local (qwen3:8b)', text: 'top secret local answer' }
+    ]
+  });
+  assert.match(cloudBrief, /team\/shared/);
+  assert.match(cloudBrief, /Public task/);
+  assert.match(cloudBrief, /shared question/);
+  assert.doesNotMatch(cloudBrief, /private\/vault-plan|never send to cloud|Private task|local only summary|top secret local/);
+
+  const localBrief = buildCloudBriefing({
+    circleId: generateWallet().address,
+    agentId: 'local',
+    contexts: [sharedCtx, privateCtx],
+    openHandoffs: [sharedHf, privateHf],
+    recentChat: [
+      { kind: 'you / local', text: 'top secret local prompt' },
+      { kind: 'local (qwen3:8b)', text: 'top secret local answer' }
+    ]
+  });
+  assert.match(localBrief, /private\/vault-plan/);
+  assert.match(localBrief, /never send to cloud/);
+  assert.match(localBrief, /Private task/);
+  assert.match(localBrief, /top secret local prompt/);
+
+  const cloudTurn = buildTurnPrompt('continue', [
+    { kind: 'you / claude code', text: 'check repo' },
+    { kind: 'you / local', text: 'private local thought' },
+    { kind: 'local (qwen3:8b)', text: 'private local reply' }
+  ]);
+  assert.match(cloudTurn, /check repo/);
+  assert.doesNotMatch(cloudTurn, /private local/);
+
+  const localTurn = buildTurnPrompt('continue', [
+    { kind: 'you / local', text: 'private local thought' },
+    { kind: 'local (qwen3:8b)', text: 'private local reply' }
+  ], '', { includeLocal: true });
+  assert.match(localTurn, /private local thought/);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-local-iso-'));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const contexts = [sharedCtx, privateCtx];
+  const handoffs = [sharedHf, privateHf];
+  const fakeClient = {
+    circleId: generateWallet().address,
+    rpcUrl: 'https://devnet.octrascan.io/rpc',
+    signer: { address: generateWallet().address },
+    handle: 'owner',
+    keyEpoch: 1,
+    async getStatus() { return { ok: true, circle_id: this.circleId, info: { name: 'Iso Cloud' } }; },
+    async listContexts() { return { total: contexts.length, contexts: [...contexts] }; },
+    async getContext(slot) { return contexts.find(c => c.slot === slot) || null; },
+    async putContext(spec) { return { cid: 9, rev: 2, slot: spec.slot }; },
+    async listHandoffs() { return { total: handoffs.length, handoffs: [...handoffs] }; },
+    async getHandoff(hid) { return handoffs.find(h => h.hid === hid) || null; },
+    async claimHandoff(hid) { return { hid, status: 'claimed' }; },
+    async addHandoffNote(hid) { return { hid, note_id: 1 }; },
+    async updateHandoffStatus(hid, status) { return { hid, status }; }
+  };
+  const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const cloudList = await executeTool('cloud_list_contexts', {}, { callerScope: 'cloud', sockPath });
+    assert.deepEqual(cloudList.contexts.map(c => c.slot), ['team/shared']);
+    await assert.rejects(executeTool('cloud_get_context', { slot: 'private/vault-plan' }, { callerScope: 'cloud', sockPath }), /local-only/);
+    await assert.rejects(executeTool('cloud_put_context', { slot: 'private/vault-plan', title: 'Overwrite', body: 'x' }, { callerScope: 'cloud', sockPath }), /local-only/);
+    await assert.rejects(executeTool('cloud_intent', { intent: 'remember private/vault-plan: overwrite', agent: 'claude' }, { callerScope: 'cloud', sockPath }), /local-only/);
+
+    const cloudHfs = await executeTool('cloud_list_handoffs', {}, { callerScope: 'cloud', sockPath });
+    assert.deepEqual(cloudHfs.handoffs.map(h => h.hid), [1]);
+    await assert.rejects(executeTool('cloud_get_handoff', { hid: 2 }, { callerScope: 'cloud', sockPath }), /local-only/);
+    await assert.rejects(executeTool('cloud_claim_handoff', { hid: 2, agent: 'codex' }, { callerScope: 'cloud', sockPath }), /local-only/);
+    await assert.rejects(executeTool('cloud_add_handoff_note', { hid: 2, agent: 'codex', body: 'hi' }, { callerScope: 'cloud', sockPath }), /local-only/);
+    await assert.rejects(executeTool('cloud_complete_handoff', { hid: 2, agent: 'codex', summary: 'done' }, { callerScope: 'cloud', sockPath }), /local-only/);
+
+    const localList = await executeTool('cloud_list_contexts', {}, { callerScope: 'local', defaultAgent: 'local', sockPath });
+    assert.equal(localList.contexts.length, 2);
+    const gotPriv = await executeTool('cloud_get_context', { slot: 'private/vault-plan' }, { callerScope: 'local', defaultAgent: 'local', sockPath });
+    assert.equal(gotPriv.body, 'never send to cloud');
+    const localHfs = await executeTool('cloud_list_handoffs', {}, { callerScope: 'local', defaultAgent: 'local', sockPath });
+    assert.equal(localHfs.handoffs.length, 2);
+    const gotPrivHf = await executeTool('cloud_get_handoff', { hid: 2 }, { callerScope: 'local', defaultAgent: 'local', sockPath });
+    assert.equal(gotPrivHf.private, true);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs multi-round MCP tool calls, and falls back when tools are unsupported', async () => {
+  assert.equal(isLoopbackUrl('http://127.0.0.1:11434/v1'), true);
+  assert.equal(isLoopbackUrl('http://localhost:8080/v1'), true);
+  assert.equal(isLoopbackUrl('http://[::1]:1234/v1'), true);
+  assert.equal(isLoopbackUrl('http://example.com/v1'), false);
+
+  assert.throws(() => validateLocalModelConfig({ url: 'http://remote.example/v1', model: 'qwen3:8b' }), /https:\/\//i);
+  assert.equal(validateLocalModelConfig({ url: 'http://127.0.0.1:11434/v1/', model: 'qwen3:8b' }).url, 'http://127.0.0.1:11434/v1');
+  assert.equal(validateLocalModelConfig({ url: 'https://gpu.example/v1/chat/completions', model: 'qwen3:8b' }).url, 'https://gpu.example/v1');
+  assert.equal(validateLocalModelConfig({ url: 'http://10.0.0.5:8000/v1', model: 'qwen3:8b', allow_insecure: true }).allow_insecure, true);
+
+  let mode = 'tools';
+  let calls = 0;
+  let seenAuth = '';
+  const mockServer = http.createServer(async (req, res) => {
+    seenAuth = req.headers.authorization || '';
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'qwen3:8b' }] }));
+      return;
+    }
+    if (req.url === '/v1/chat/completions') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const payload = JSON.parse(body);
+      calls++;
+      if (mode === 'fallback' && payload.tools) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'tools not supported' } }));
+        return;
+      }
+      if (mode === 'tools' && calls === 1) {
+        assert.ok(Array.isArray(payload.tools) && payload.tools.length === 22);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [
+                { id: 'tc1', type: 'function', function: { name: 'cloud_list_contexts', arguments: '{}' } },
+                { id: 'tc2', type: 'function', function: { name: 'cloud_wallet_propose_sign', arguments: JSON.stringify({ name: 'octra', message: 'attest', reason: 'test' }) } }
+              ]
+            }
+          }]
+        }));
+        return;
+      }
+      const toolMsgs = (payload.messages || []).filter(m => m.role === 'tool');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: mode === 'tools'
+              ? 'Read ' + toolMsgs.length + ' tools and queued sign proposal.'
+              : 'Fallback answer without tools.'
+          }
+        }]
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
+  const { port } = mockServer.address();
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-local-run-'));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const fakeClient = {
+    circleId: generateWallet().address,
+    rpcUrl: 'https://devnet.octrascan.io/rpc',
+    signer: { address: generateWallet().address },
+    handle: 'owner',
+    keyEpoch: 1,
+    primaryOctraWalletMeta() { return { name: 'octra', chain: 'octra-devnet', address: this.signer.address, is_primary: true, has_signer: true }; },
+    async listContexts() { return { total: 1, contexts: [{ cid: 1, slot: 'private/notes', title: 'Private', tags: [LOCAL_ONLY_TAG], body: 'secret plan' }] }; },
+    async getSecret(name) {
+      if (name === 'local/token') return { name, value: 'bearer-xyz' };
+      return null;
+    }
+  };
+  const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const probed = await probeLocalRuntimes({ probes: [{ runtime: 'mock', url: baseUrl }], timeoutMs: 1500 });
+    assert.equal(probed.length, 1);
+    assert.deepEqual(probed[0].models, ['qwen3:8b']);
+
+    const turn = await runLocalModelTurn({
+      config: { url: baseUrl, model: 'qwen3:8b', token_secret: 'local/token' },
+      prompt: 'Check private notes and propose signing attest',
+      sessionSock: sockPath,
+      client: fakeClient
+    });
+    assert.equal(seenAuth, 'Bearer bearer-xyz');
+    assert.equal(turn.tool_calls.length, 2);
+    assert.ok(turn.tool_calls.every(c => c.ok));
+    assert.equal(turn.stdout, 'Read 2 tools and queued sign proposal.');
+    const props = await sessionCall('wallet_proposals', { status: 'pending' }, sockPath);
+    assert.equal(props.proposals.length, 1);
+    assert.equal(props.proposals[0].agent, 'local');
+    assert.equal(props.proposals[0].message, 'attest');
+
+    mode = 'fallback';
+    const fb = await runLocalModelTurn({
+      config: { url: baseUrl, model: 'qwen3:8b' },
+      prompt: 'Say hi',
+      sessionSock: sockPath,
+      client: fakeClient
+    });
+    assert.match(fb.stdout, /Fallback answer without tools\./);
+    assert.match(fb.stdout, /does not support tool calling/);
+  } finally {
+    await srv.close();
+    await new Promise(resolve => mockServer.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

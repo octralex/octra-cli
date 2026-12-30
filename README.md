@@ -26,11 +26,15 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | Control | What it does |
 | --- | --- |
 | Enter on an empty prompt | Open the next request, handoff or suggested action |
-| Tab, Shift+Tab or 1 to 7 | Move between home, agents, handoffs, memory, wallets, secrets and approvals |
+| Tab, Shift+Tab or 1 to 7 | Move between home, wallets, memory, handoffs, secrets, agents and approvals |
+| Up/down on first screen, Left/Right when empty, or Option+Up/Down | Cycle between connected agents (`local`, Claude Code, Codex, Kimi, Antigravity, `onchain`) without typing `@agent` |
+| Up/down after sending messages | Cycle cleanly through previous messages without changing the active agent |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
-| `/` | Browse commands. Use the arrows and Tab to complete |
-| `@claude` or `@codex <prompt>` | Switch active chat recipient (follow-ups stay with that agent until you tag another) |
-| `/agent` | Choose a default agent (including `onchain` for Resource Compute) |
+| `/` | Browse Octra commands (`/send`, `/receive`, `/balances`, `/local`, `/secret`, `/sign`, `/approve`). Use Tab to complete |
+| `/send`, `/receive` | Guided transfer with recipient/amount suggestions, or view your address and ways to fund OCT |
+| `/local` | Connect a private local model (Ollama, LM Studio, llama.cpp / MLX) with zero cloud visibility and `local-only` isolation |
+| `@local`, `@claude` or `@codex <prompt>` | Switch active chat recipient (follow-ups stay with that agent until switched; plain prompts never hijack into local regexes) |
+| `/agent` | Choose an active agent (including `local` and `onchain` for Resource Compute) |
 | `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
 | `/playbook` | View or sync the pinned `agents.md` playbook shared with every agent |
 | Up/down, Enter | Select an item, `+ add wallet` / `+ new ...`, and open actions |
@@ -44,7 +48,7 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `/lock` | End the matching local agent session and quit |
 | Ctrl+C | Leave the interface. An existing local agent session can stay open |
 
-Type `balances` to check all wallets, `/send` for a guided transfer or `handoff to codex: check the release build` to create a task. Open-ended prompts go to the default agent. One-off prompts run while you browse. Open **agents** to stop a running prompt. Stopping a prompt does not undo any actions already taken.
+Plain prompts on home go straight to your active agent (so you can ask Claude, Codex or `@local` to prepare transfers, handoffs or notes naturally). Use `/send`, `/receive`, `/balances`, `/sign` and `/secret` for direct Octra commands. Open **agents** to stop a running prompt. Stopping a prompt does not undo any actions already taken.
 
 Use `octra help` for the command map, `octra help wallet` for a topic or `octra help all` for the full list. Piped commands that return structured data keep JSON output. Use `--json` for the same format in a terminal.
 
@@ -61,7 +65,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 - New Circles deploy as `scoped` (`native_sealed` + `sealed_read`) by default: hidden and owner-only onchain, read via signed `octra_circleViewAuth`. Save all three recovery items (password, Circle ID, and encrypted `V2:` vault) to unlock on another machine (`octra join --circle <id> --vault V2:...`). Pass `--privacy public` on `init` or `deploy` for a multi-member or password-only-join Circle. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
 - A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
-- Launching an agent can send decrypted notes and handoffs to the provider. Keep credentials out of prompts and shared memory. Enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
+- Launching a cloud agent sends decrypted shared notes and handoffs to that provider. Connect a local model with `/local` (Ollama, LM Studio, llama.cpp / MLX on `127.0.0.1`) to keep prompts off cloud providers, and mark sensitive notes or handoffs `local-only` (`--private`) so cloud MCP agents cannot read or modify them and `@local` chat turns are excluded from cloud agent prompts. Keep credentials out of prompts and shared memory; enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
 - MCP exposes 22 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
 - Use `octra lock` to close the local session. The default idle timeout is 30 minutes. Requests live in that session and disappear when it closes. Passive approval checks do not extend the timeout.

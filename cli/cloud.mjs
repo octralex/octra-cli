@@ -19,7 +19,7 @@ import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
 import { normalizePrivacyClass, Rpc, Signer } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
-  DEFAULT_SOCK,
+  getDefaultSock,
   legacySocketPath,
   loadLocalConfig,
   pingSession,
@@ -130,7 +130,7 @@ async function getUnlockedClient(opts) {
   return AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle });
 }
 
-async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = DEFAULT_SOCK) {
+async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSock()) {
   const existing = await pingSession(sockPath);
   if (existing) {
     try { await sessionCall('lock', {}, sockPath, 3000); } catch {}

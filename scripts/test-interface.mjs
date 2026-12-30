@@ -11,16 +11,18 @@ import { clean, createPainter, CURSOR, edit, field, fit, inputLine, inputRows, p
 import { executeIntent, findWallet, guidedSend, parseIntent, signatureReview, transferWallets } from '../lib/intents.mjs';
 import { formatDecimalUnits, parseDecimalUnits } from '../lib/chains.mjs';
 import { fetchExternalTokens, fetchExternalTxHistory, prepareChainTxProposal } from '../lib/wallets.mjs';
-import { historyDetails, walletTransactions } from '../lib/history.mjs';
 import { AgentCloudClient } from '../lib/client.mjs';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'octui-'));
 process.env.OCTRA_HOME = home;
 process.env.OCTRA_SOCK = path.join(home, 'ui.sock');
+const { historyDetails, walletTransactions } = await import('../lib/history.mjs');
 const { createWorkspace, demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, promptRoute, relatedRequests, reviewFields, sectionItems, sections } = await import('../lib/workspace.mjs');
 const { createActions } = await import('../lib/actions.mjs');
 const { frame } = await import('../lib/views.mjs');
-const { sessionCall, startSessionServer } = await import('../lib/session.mjs');
+const { getStateDir, sessionCall, startSessionServer, STATE_DIR } = await import('../lib/session.mjs');
+assert.equal(STATE_DIR, home);
+assert.equal(getStateDir(), home);
 const { portalFrame, renderOctraEmblem } = await import('../lib/portal.mjs');
 const { circleMark, ringMotion, RING_FRAMES, RING_INTERVAL } = await import('../lib/ring.mjs');
 const cli = fileURLToPath(new URL('../cli/cloud.mjs', import.meta.url));

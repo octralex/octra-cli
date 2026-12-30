@@ -6,9 +6,9 @@ Run your agents, share notes and review wallet requests from one terminal. The C
 
 From this checkout, run `node cli/cloud.mjs demo`. With the CLI installed, run `octra demo`.
 
-The preview opens a sample workspace without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **2** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
+The preview opens the Home desktop with sample data. It runs without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **2** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
 
-Try `octra demo --chat` to see Claude design a Circle and Codex continue the same task in the shared chat thread. Press **Ctrl+G** to inspect what a new message would carry forward.
+The sample chat shows Claude designing a Circle and Codex continuing the same task. Type a draft, then press **Ctrl+O** to expand chat and return to the desktop with your draft intact. **Ctrl+G** previews the context for the next recipient. Use `octra demo --chat` to start in expanded chat.
 
 ## Install and open
 
@@ -97,12 +97,17 @@ Expansion requires a compatible public Circle. Scoped and unverified Circles sta
 
 ## Inside the workspace
 
+Home keeps shared chat and the prompt together. In wide terminals, wallets and agents sit on the left, with current work and memory on the right. On smaller screens the panels stack or fold into a compact strip. Typing, receiving a reply and scrolling keep the current layout. Type `@` or `/` for suggestions above the prompt.
+
 | Control | What it does |
 | --- | --- |
-| Enter on an empty prompt | Open the next request, handoff or suggested action |
+| Enter on an empty prompt | Open the next request or handoff on the desktop. In expanded chat, open chat actions |
 | Tab, Shift+Tab, Left/Right (empty prompt) or 1 to 7 | Move between home, wallets, agents, handoffs, memory, secrets and approvals |
-| Up/Down on overview (or Alt/Shift+Up/Down while typing) | Cycle the fixed agent list cleanly without jumping |
-| Up/Down after sending messages | Cycle cleanly through previous messages without changing the active agent |
+| Up/Down on the desktop | With an empty prompt, select an agent from the fixed list. Use Alt/Shift+Up/Down while drafting |
+| Up/Down in expanded chat | Recall earlier prompts when history is available. In a suggestion list, choose an entry |
+| Ctrl+O or click the chat title | Expand chat or return to the desktop, keeping your draft |
+| Click a tab, wallet, handoff or note | Open that view or item. Esc returns to Home |
+| Click an available agent or shortcut | Change the active recipient or fill an empty prompt. Press Enter to submit |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
 | `/` | Browse alphabetical Octra commands (`/balances`, `/claim`, `/clear`, `/cron`, `/decrypt`, `/encrypt`, `/model`, `/send`, `/stealth`). Agents live only in `@` |
 | `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit |
@@ -127,7 +132,7 @@ Expansion requires a compatible public Circle. Scoped and unverified Circles sta
 | A | Jump from an agent or wallet to its first pending request for review |
 | N, R | Create an item or refresh the workspace while browsing |
 | Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |
-| Esc | Dismiss a dialog, clear draft, jump to latest chat, or toggle home overview |
+| Esc | Close a dialog, clear a draft, return to the latest message, or switch between the desktop and expanded chat |
 | `/lock` | End the matching local agent session and quit |
 | Ctrl+C | Leave the interface. An existing local agent session can stay open |
 
@@ -151,7 +156,7 @@ In line mode, try `receive octra`, `wallet history octra` or `run local --prompt
 
 ### Terminal settings
 
-The full-screen interface uses Octra blue, white text and yellow selections. It uses the nearest available palette on 256-color and ANSI terminals. The Octra ring turns only on the welcome and unlock screens. It disappears when the workspace opens. The home summary clears as you type, keeping the prompt and any conversation in view. The header, numbered views and lists adapt to the terminal size. Leaving the interface restores your shell.
+The full-screen interface uses Octra blue, white text and yellow selections. It uses the nearest available palette on 256-color and ANSI terminals. The Octra ring turns only on the welcome and unlock screens. It disappears when the workspace opens. The header, numbered views and lists adapt to the terminal size. Leaving the interface restores your shell.
 
 - Set `OCTRA_THEME=light` for a white background. Use `OCTRA_THEME=terminal` to keep your terminal background or `OCTRA_THEME=dark` to assume a dark terminal background.
 - Set `NO_COLOR=1` for monochrome or `OCTRA_ASCII=1` for plain interface symbols. Workspace text keeps its original characters.

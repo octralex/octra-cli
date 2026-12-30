@@ -445,12 +445,12 @@ async function main() {
     const privacyClass = resolvePrivacyForNetwork(opts.privacy || '', network, { explicit: Boolean(opts.privacy) });
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
-    const password = await resolvePassword(opts, 'Set new workspace password (12+ chars): ');
+    const password = await resolvePassword(opts, 'set new workspace password (12+ chars): ');
     if (!opts.password && !process.env.OCTRA_PASSWORD && !process.env.OCTRA_CLOUD_PASSWORD && process.stdin.isTTY) {
-      const confirm = await promptPassword('Confirm workspace password: ');
+      const confirm = await promptPassword('confirm workspace password: ');
       if (confirm !== password) throw new Error('passwords do not match');
     }
-    const cloudName = opts.name || 'Octra Workspace';
+    const cloudName = opts.name || 'octra workspace';
     const deployed = await AgentCloudClient.deployNew({
       rpcUrl, network,
       wallet,
@@ -458,7 +458,7 @@ async function main() {
       password,
       privacyClass,
       name: cloudName,
-      description: opts.desc || 'Encrypted Octra Circle for intents, shared memory, handoffs, secrets, and multi-chain wallets',
+      description: opts.desc || 'encrypted octra circle for intents, shared memory, handoffs, secrets, and multi-chain wallets',
       handle: opts.handle || 'owner',
       ownerLabel: opts.label || 'owner'
     });
@@ -523,7 +523,7 @@ async function main() {
       }
       const net = resolveNetwork({ network: recovery.network, rpcUrl: opts.rpc || '' });
       await verifyRpcNetwork(new Rpc(net.rpc_url), net);
-      const password = await resolvePassword(opts, 'Workspace password: ');
+      const password = await resolvePassword(opts, 'workspace password: ');
       const verified = await verifyRecoveryRestore({ recovery, password, rpcUrl: net.rpc_url });
       const client = verified.client;
       saveWorkspaceConfig({
@@ -561,7 +561,7 @@ async function main() {
     const handle = opts.handle || '';
     const wallet = loadWalletOpt(opts);
     const vaultV2 = opts.vault || '';
-    const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'Workspace password: ');
+    const password = wallet && opts['no-password'] ? '' : await resolvePassword(opts, 'workspace password: ');
     const client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle });
     const st = await client.getStatus();
     saveWorkspaceConfig({
@@ -600,7 +600,7 @@ async function main() {
       const recovery = readRecoveryFile(filePath);
       const net = resolveNetwork({ network: recovery.network, rpcUrl: opts.rpc || '' });
       await verifyRpcNetwork(new Rpc(net.rpc_url), net);
-      const password = await resolvePassword(opts, 'Workspace password: ');
+      const password = await resolvePassword(opts, 'workspace password: ');
       const verified = await verifyRecoveryRestore({ recovery, password, rpcUrl: net.rpc_url });
       printOut({
         ok: true,
@@ -766,7 +766,7 @@ async function main() {
     const endpointSelected = clientOpts.rpc || opts.mainnet || opts.devnet || opts.network || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC;
     const circleSelected = cmd !== 'compute' && (opts.circle || process.env.OCTRA_CIRCLE || process.env.OCTRA_CLOUD_CIRCLE);
     if ((circleSelected && activeSock.circle_id !== circleId) || (endpointSelected && activeSock.rpc_url !== rpcUrl)) {
-      throw new Error('agent session is open on a different Circle or endpoint. Run octra unlock for the intended workspace.');
+      throw new Error('agent session is open on a different circle or endpoint. run octra unlock for the intended workspace.');
     }
   }
   const isAgentSubprocess = Boolean(process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT);
@@ -780,7 +780,7 @@ async function main() {
   const queued = async id => {
     const list = await session('wallet_proposals', { status: 'pending' });
     const p = list.proposals.find(p => p.id === id);
-    if (!p) throw new Error('pending request not found. Run octra wallet proposals.');
+    if (!p) throw new Error('pending request not found. run octra wallet proposals.');
     return p;
   };
   const reviewQueued = async (id, { created = false } = {}) => {
@@ -798,7 +798,7 @@ async function main() {
   };
 
   const runWorkspace = async req => {
-    if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal Octra session');
+    if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal octra session');
     if (req.options?.expandOnce && activeSock) throw new Error('lock the current session before authorizing a paid expansion');
     if (!activeSock) direct ||= await getUnlockedClient(clientOpts);
     return withSaveProgress(report => activeSock ? session('workspace_record', req, report)
@@ -927,7 +927,7 @@ async function main() {
   if (cmd === 'clear') {
     const { circleId } = resolveTarget(opts);
     if (circleId) clearChatHistory(circleId);
-    printOut({ ok: true, scope: 'device-local', cost_oct: '0', circle_id: circleId || null, note: 'Local chat cleared (0 OCT). Use "octra reset-devices" to write a cross-device Circle reset marker.' }, true);
+    printOut({ ok: true, scope: 'device-local', cost_oct: '0', circle_id: circleId || null, note: 'local chat cleared (0 OCT). use "octra reset-devices" to write a cross-device circle reset marker.' }, true);
     return;
   }
 
@@ -1060,7 +1060,7 @@ async function main() {
         printOut({ ok: true, routine: job.id, skipped: 'paused' }, true);
         return;
       }
-      const prompt = '[Routine: ' + job.name + '] ' + job.task;
+      const prompt = '[routine: ' + job.name + '] ' + job.task;
       const custom = loadCustomAgents().find(c => c.id === job.agent && c.type === 'openai');
       let res, warning;
       const folderGrant = opts.dir ? normalizeFolderGrant({ path: opts.dir, mode: opts['dir-mode'] || 'read', turns: 1, agent: job.agent }) : null;
@@ -1073,7 +1073,7 @@ async function main() {
         try {
           await recordRoutineResult(client, job, res && !res.code ? 'ok' : 'error', client.handle || 'owner');
         } catch (err) {
-          warning = 'Run status was not saved. ' + err.message;
+          warning = 'run status was not saved. ' + err.message;
           if (!opts.json || !res) console.error(warning);
         }
       }
@@ -1139,7 +1139,7 @@ async function main() {
     if (sub === 'sync' || sub === 'install' || sub === 'init') {
       const makeParams = (mode) => ({
         slot: AGENTS_PLAYBOOK_SLOT,
-        title: 'AGENTS.md workspace playbook',
+        title: 'agents.md workspace playbook',
         summary: 'shared octra, circle, explorer, handoff, approval, and terminal chat guide for all agents',
         body: buildBody(mode),
         tags: ['agents', 'playbook', 'pinned'],
@@ -1291,7 +1291,7 @@ async function main() {
       } else if (opts.value !== undefined) {
         value = String(opts.value);
       } else {
-        value = await promptPassword(`Secret value for "${name}": `);
+        value = await promptPassword(`secret value for "${name}": `);
       }
       if (opts.kind === 'env') envObj = parseEnvValues(value);
       const params = {
@@ -1397,7 +1397,7 @@ async function main() {
       let secretInput = '';
       if (opts.file) secretInput = fs.readFileSync(opts.file, 'utf8').trim();
       else if (opts.key !== undefined && opts.key !== true) secretInput = String(opts.key);
-      else secretInput = await promptPassword(`Private key / keypair for ${opts.chain} wallet "${name}": `);
+      else secretInput = await promptPassword(`private key / keypair for ${opts.chain} wallet "${name}": `);
       const params = {
         name,
         chain: opts.chain,
@@ -1574,7 +1574,7 @@ async function main() {
           printOut(res, true);
           return;
         }
-        throw new Error(`${plainErr.message} (for private scoped Circles, run "octra unlock" or pass --wallet / workspace password)`);
+        throw new Error(`${plainErr.message} (for private scoped circles, run "octra unlock" or pass --wallet / workspace password)`);
       }
     }
     if (sub === 'view') {
@@ -1611,7 +1611,7 @@ async function main() {
           printOut(res, true);
           return;
         }
-        throw new Error(`${plainErr.message} (for private scoped Circles, run "octra unlock" or pass --wallet / workspace password)`);
+        throw new Error(`${plainErr.message} (for private scoped circles, run "octra unlock" or pass --wallet / workspace password)`);
       }
     }
     if (sub === 'call') {
@@ -1686,7 +1686,7 @@ async function main() {
     if (!opts.yes && !await confirmReview({ kind: 'compute', wallet: 'octra', chain: pm.chain, address: pm.address, prepared: spec })) {
       throw new Error('cancelled');
     }
-    const spin = process.stderr.isTTY ? startInlineSpinner('running Resource Compute') : null;
+    const spin = process.stderr.isTTY ? startInlineSpinner('running resource compute') : null;
     try {
       const res = await client.executeResourceCompute(spec, {
         onStatus: s => {
@@ -1774,7 +1774,7 @@ async function main() {
 
   if (cmd === 'passwd') {
     const client = await getUnlockedClient(opts);
-    const nextPw = opts['new-password'] || process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('New workspace password (12+ chars): ');
+    const nextPw = opts['new-password'] || process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('new workspace password (12+ chars): ');
     const res = await client.changePassword(nextPw);
     if (res?.vault_v2) updateWorkspaceVault(client.circleId, res.vault_v2);
     printOut(res, true);

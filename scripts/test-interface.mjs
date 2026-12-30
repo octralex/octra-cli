@@ -415,7 +415,7 @@ test('CLI, SDK and MCP interoperate through the same disposable owner review que
     assert.equal((await run('do', 'reject ' + tx.proposal_id)).proposal.status, 'rejected');
     assert.equal((await run('do', 'approve ' + sig.proposal_id, '--yes')).proposal.status, 'executed');
     assert.equal(count, 1);
-    await assert.rejects(run('wallet', 'ls', '--mainnet'), /different Circle or endpoint/);
+    await assert.rejects(run('wallet', 'ls', '--mainnet'), /different circle or endpoint/);
     const result = spawnSync(process.execPath, [cli, 'mcp-server'], { env,
       encoding: 'utf8', input: ['initialize', 'tools/list'].map((method, id) => JSON.stringify({ id: id + 1, jsonrpc: '2.0', method })).join('\n') + '\n' });
     assert.equal(result.status, 0, result.stderr);
@@ -501,12 +501,12 @@ test('a partial token report remains visible after leaving the notification', as
   const actions = createActions(app, ui);
   const screen = () => frame(app, theme({}, false), 98, 30).join('\n');
   await actions.activate();
-  assert.match(screen(), /Partial token balances/);
-  assert.doesNotMatch(screen(), /No tokens found/);
+  assert.match(screen(), /partial token balances/);
+  assert.doesNotMatch(screen(), /no tokens found/);
   result = { tokens: [] };
   await actions.activate();
-  assert.doesNotMatch(screen(), /Partial token balances/);
-  assert.match(screen(), /No tokens found/);
+  assert.doesNotMatch(screen(), /partial token balances/);
+  assert.match(screen(), /no tokens found/);
 });
 
 test('compute quote approvals render full 64-hex roots without truncation and default to cancel', () => {
@@ -761,7 +761,8 @@ test('the workspace stays free of ring art across views, resize and prompt edits
   assert.match(idle, /1 request to review/);
   assert.match(idle, /studio/);
   app.input = field('write something');
-  assert.doesNotMatch(screen(), /review request|studio/);
+  assert.match(screen(), /1 request to review/);
+  assert.match(screen(), /studio/);
   assert.match(screen(), /write something/);
   app.input = field('');
   assert.equal(screen(), idle);
@@ -769,6 +770,177 @@ test('the workspace stays free of ring art across views, resize and prompt edits
   app.input = field('follow up');
   assert.match(screen(), /Previous reply/);
   assert.match(screen(), /follow up/);
+});
+
+test('the desktop holds its layout through drafts, suggestions, preview and expanded chat', () => {
+  const app = demoWorkspace();
+  app.feed = exampleChat();
+  const t = theme({ TERM: 'xterm', COLORTERM: 'truecolor' }, true, true);
+  for (const [w, h] of [[79, 24], [99, 24], [113, 28], [145, 29], [146, 29], [155, 38], [245, 70]]) {
+    const render = text => {
+      app.input = field(text);
+      const rows = frame(app, t, w, h).map(plain);
+      assert.equal(rows.join('').split(CURSOR).length, 2);
+      assert.equal(rows.length, h);
+      return rows;
+    };
+    const locate = (rows, s) => {
+      const y = rows.findIndex(row => row.includes(s));
+      assert.ok(y >= 0, s + ' missing at ' + w + 'x' + h);
+      return [width(rows[y].split(s)[0]), y];
+    };
+    const first = render('');
+    const items = ['studio', '1 request to review', 'both tests passed', 'shared chat'];
+    if (w >= 113) items.push('release checklist');
+    if (w >= 146) items.push('#12');
+    const positions = items.map(s => locate(first, s));
+    const [x, y] = locate(first, CURSOR);
+    for (const word of ['h', 'hi', 'hello', '界'.repeat(w)]) {
+      const visible = render(word);
+      assert.deepEqual(items.map(s => locate(visible, s)), positions);
+      assert.equal(locate(visible, CURSOR)[1], y);
+      if (word === 'hi') assert.deepEqual(locate(visible, CURSOR), [x + 2, y]);
+    }
+    for (const word of ['@', '/', '/sen']) {
+      const menu = render(word);
+      const selected = app.targets.filter(o => o.option != null);
+      assert.ok(selected.length > 0 && selected.length <= 6);
+      assert.ok(selected.every(o => menu[o.y].includes(jumpList(app)[o.option].label)));
+      assert.deepEqual(locate(menu, 'studio'), positions[0]);
+      assert.deepEqual(locate(menu, '1 request to review'), positions[1]);
+      locate(menu, 'both tests passed');
+      assert.equal(locate(menu, CURSOR)[1], y);
+    }
+    const draft = render('still here');
+    app.dialog = { type: 'info', ...chatPreview(app) };
+    assert.match(plain(frame(app, t, w, h).join('\n')), /chat context/);
+    assert.deepEqual(app.targets, []);
+    app.dialog = null;
+    app.showOverview = false;
+    const expanded = render('still here').join('\n');
+    assert.match(expanded, /both tests passed/);
+    assert.doesNotMatch(expanded, /studio/);
+    app.showOverview = true;
+    assert.deepEqual(render('still here'), draft);
+  }
+});
+
+test('desktop selection follows the layout and only opt-in left presses count as clicks', () => {
+  const app = demoWorkspace();
+  app.feed = exampleChat();
+  const keys = [];
+  const decoder = readKeys(k => keys.push(k), { clicks: true });
+  decoder.feed('\x1b[<0;22;');
+  decoder.feed('11M\x1b[<0;22;11m\x1b[<32;3;4M\x1b[<2;9;1M\x1b[<65;9;1M\x0f');
+  decoder.stop();
+  assert.deepEqual(keys, [{ name: 'click', x: 21, y: 10 }, { name: 'wheeldown' }, { name: 'zoom' }]);
+  const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  for (const [w, h] of [[79, 24], [115, 30], [247, 70]]) {
+    const rows = frame(app, t, w, h);
+    const under = box => rows[box.y].slice(box.x, box.x + box.length);
+    for (const [s, ok] of [
+      ['studio', o => o.tab === 'wallets' && o.id === 'studio'],
+      ['1 request', o => o.tab === 'approvals' && o.id === 8],
+      ['* codex', o => o.agent === 'codex'],
+      ['/send', o => o.insert === '/send'],
+      ['shared chat', o => o.zoom]
+    ]) assert.ok(app.targets.some(o => ok(o) && under(o).includes(s)), s + ' at ' + w);
+    assert.ok(app.targets.every(o => o.x >= 0 && o.x + o.length <= w && o.y >= 0 && o.y < h));
+  }
+  frame(app, t, 19, 6);
+  assert.deepEqual(app.targets, []);
+});
+
+test('a sparse desktop keeps its two messages and replaces the long setup event with useful actions', () => {
+  const app = demoWorkspace();
+  app.wallets = app.wallets.slice(0, 1);
+  app.approvals = [];
+  app.handoffs = [];
+  app.activeAgent = 'agy';
+  app.feed = [{ kind: 'you / antigravity', text: 'What next?' }, { kind: 'antigravity', text: 'Review the Circle.' }];
+  app.memory.find(n => n.slot === 'memory/decisions').body = '- 2026-12-30: initialized encrypted octra workspace on mainnet (circle `octExample`).';
+  app.input = field('hi');
+  const t = theme({ TERM: 'xterm-256color' }, true, true);
+  const view = () => plain(frame(app, t, 245, 70).join('\n'));
+  const output = view();
+  for (const s of ['What next?', 'Review the Circle.', '2 messages', '@antigravity', '/make', 'release checklist', 'hi' + CURSOR]) {
+    assert.ok(output.includes(s), s);
+  }
+  assert.doesNotMatch(output, /initialized encrypted|octExample|try a message/);
+  app.feed.push({ kind: 'local', text: 'Private test' });
+  assert.match(view(), /1 local skipped/);
+  app.input = field('/send');
+  assert.match(view(), /octra command/);
+  assert.doesNotMatch(view(), /2 messages/);
+  app.feed = [];
+  app.input = field('hello');
+  assert.match(view(), /new handoff/);
+  assert.match(view(), /@claude test who can withdraw/);
+});
+
+test('desktop scroll remains on the same lines when an agent adds a message', () => {
+  const app = demoWorkspace();
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  app.feed = Array.from({ length: 32 }, (_, i) => ({ kind: 'codex', text: 'reply ' + i }));
+  app.scroll = 8;
+  const slice = () => frame(app, t, 150, 31).filter(r => r.includes('reply '));
+  const before = slice();
+  assert.ok(before.length > 0);
+  app.feed.push({ kind: 'codex', text: 'reply 32' });
+  app.newLines = true;
+  assert.deepEqual(slice(), before);
+  app.scroll = 0;
+  assert.match(slice().join('\n'), /reply 32/);
+});
+
+test('desktop reflows edited messages and updates their labels and colors', () => {
+  const app = demoWorkspace();
+  const message = { kind: 'codex', text: 'Initial response.' };
+  app.feed.push(message);
+  const t = theme({ COLORTERM: 'truecolor' }, true, true);
+  const tiny = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  const screen = (w, mode) => frame(app, mode, w, 31).join('\n');
+  assert.match(plain(screen(158, t)), /Initial response/);
+  message.text = 'Updated response '.repeat(35);
+  message.fileDerived = true;
+  message.folder = 'sample';
+  const updated = plain(screen(158, t));
+  assert.doesNotMatch(updated, /Initial response/);
+  assert.match(updated, /derived from sample/);
+  assert.match(updated, /Updated response/);
+  const narrow = screen(65, tiny);
+  assert.doesNotMatch(narrow, /\x1b/);
+  assert.match(narrow, /Updated response/);
+  message.kind = 'local';
+  message.fileDerived = false;
+  const local = plain(screen(158, t));
+  assert.match(local, /local only/);
+  assert.doesNotMatch(local, /derived from sample/);
+  app.feed = [];
+  assert.doesNotMatch(screen(158, t), /Updated response/);
+});
+
+test('the compact desktop preserves the draft and menu through every responsive breakpoint', () => {
+  const app = demoWorkspace();
+  app.feed = exampleChat();
+  for (const env of [modes[0], modes[8]]) {
+    const t = theme(env, true, true);
+    for (const [w, h] of [[20, 7], [26, 11], [39, 14], [50, 17], [72, 21], [74, 22],
+      [103, 24], [104, 24], [145, 26], [146, 26], [246, 70]]) {
+      for (const draft of ['hi', '@', '/', '/se']) {
+        app.input = field(draft);
+        app.match = Math.max(0, jumpList(app).length - 1);
+        const rows = frame(app, t, w, h).map(plain);
+        const output = rows.join('\n');
+        assert.equal(output.split(CURSOR).length, 2);
+        assert.ok(output.includes(draft + CURSOR), w + 'x' + h + ' ' + draft);
+        const choice = jumpList(app)[app.match];
+        if (choice) assert.ok(output.includes(choice.label), w + 'x' + h + ' ' + choice.label);
+        assert.ok(app.targets.every(o => o.x >= 0 && o.x + o.length <= w && o.y >= 0 && o.y < h));
+        if (w >= 104) assert.ok(rows.every(row => width(row) <= w));
+      }
+    }
+  }
 });
 
 test('option word keys, SGR mouse wheel, persistent chat history, and visible add-wallet row work cleanly', async () => {
@@ -808,7 +980,7 @@ test('option word keys, SGR mouse wheel, persistent chat history, and visible ad
   assert.match(listView, /\+ add wallet/);
   app.cursor.wallets = app.wallets.length;
   const addSelected = plain(frame(app, t, 105, 30).join('\n'));
-  assert.match(addSelected, /Press enter to add wallet/);
+  assert.match(addSelected, /press enter to add wallet/);
 
   app.tab = 'home';
   app.feed = Array.from({ length: 20 }, (_, i) => ({ kind: 'claude code', text: 'line ' + i }));
@@ -1143,7 +1315,7 @@ test('add wallet puts import first, wallets show tx history inline and in menu, 
   assert.ok(infoLog.at(-1).rows.some(([, v]) => String(v).includes('0x' + 'a'.repeat(64))));
 
   askLog.length = 0;
-  await assert.rejects(actions.submit('/send 0.01 eth from studio to toly.sol'), /Solana wallets/);
+  await assert.rejects(actions.submit('/send 0.01 eth from studio to toly.sol'), /solana wallets/);
   assert.equal(askLog.length, 0);
   await assert.rejects(actions.submit('/send 0.01 eth from studio to nope.xyz'), /unsupported domain/);
   assert.equal(askLog.length, 0);
@@ -1288,7 +1460,7 @@ test('home shows wallet shortcuts once and keeps the active recipient on narrow 
   assert.match(home, /enc 0 OCT/);
   assert.equal(home.split('2.5 OCT').length, 2);
   const wide = plain(frame(app, t, 131, 30).join('\n'));
-  assert.equal(wide.split('Release checklist').length, 2);
+  assert.equal(wide.split('release checklist').length, 2);
   assert.match(plain(frame(app, t, 20, 7).join('\n')), /send 2\.5 OCT/);
   assert.match(plain(frame(app, t, 26, 11).join('\n')), /local >/);
 });
@@ -1421,7 +1593,7 @@ test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient
   app.feed = [...exampleChat(), { kind: 'you / local', text: 'local question' }, { kind: 'local sample', text: 'local answer' }];
   const cloud = chatPreview(app);
   assert.equal(cloud.title, '@claude / chat context');
-  assert.match(cloud.description, /Skipping 2 local messages/);
+  assert.match(cloud.description, /skipping 2 local messages/);
   assert.deepEqual(cloud.messages, exampleChat());
   app.input = field('@gemini test that');
   assert.equal(chatPreview(app).title, '@antigravity / chat context');
@@ -1484,14 +1656,14 @@ test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient
   const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
   const picker = plain(frame(viewApp, t, 100, 24).join('\n'));
   assert.match(picker, /who replies next/);
-  assert.match(picker, /@codex.*Both tests passed/);
+  assert.match(picker, /@codex.*both tests passed/);
   assert.match(picker, /4 messages.*@claude/);
   viewApp.activeAgent = 'claude';
   assert.deepEqual(jumpList(viewApp).map(c => c.label), names);
   viewApp.input = field('');
   const thread = plain(frame(viewApp, t, 100, 24).join('\n'));
-  assert.match(thread, /you .*@claude.*Design a tip jar/);
-  assert.match(thread, /@codex.*Both tests passed/);
+  assert.match(thread, /you .*@claude.*design a tip jar/);
+  assert.match(thread, /@codex.*both tests passed/);
   assert.match(thread, /shared chat.*4 messages.*@claude.*ctrl\+g/);
 });
 
@@ -1669,4 +1841,51 @@ test('run receipts preserve unrelated updates and skip an edited task', async ()
   assert.equal(writes.length, 1);
   client.putContext = async () => ({ ok: false });
   await assert.rejects(saveRoutines(client, latest, 7), /did not confirm/);
+});
+
+test('rendered interface chrome, help and privacy briefing stay lowercase except for acronyms', () => {
+  const acronyms = new Set([
+    'OCT', 'ETH', 'SOL', 'BTC', 'RPC', 'MCP', 'CLI', 'SDK', 'TUI', 'API', 'URL', 'URLs',
+    'ID', 'IDs', 'JSON', 'UTF', 'SHA', 'SHAs', 'AES', 'GCM', 'HMAC', 'HKDF', 'CAS',
+    'PVAC', 'HFHE', 'WASM', 'RAM', 'VPS', 'SSH', 'OS', 'UI', 'TTY', 'ASCII', 'ANSI',
+    'SGR', 'MIT', 'YAML', 'OU', 'KB', 'MB', 'MiB', 'KiB', 'V2', 'E2E3', 'PW1', 'W1',
+    'ECDH', 'AAD', 'KV', 'UTC', 'ISO', 'HTTP', 'HTTPS', 'IP', 'DNS', 'TLS', 'LLM',
+    'MLX', 'LM', 'ERC', 'SPL', 'EVM', 'ENS', 'SNS', 'YES', 'NO', 'OK', 'AGY', 'N', '1M',
+    'OCTRA_PVAC_URL', 'OCTRA_CIRCLE', 'OCTRA_SOCK', 'OCTRA_HOME', 'HOME', 'PATH', 'TERM', 'NAME'
+  ]);
+  const stray = text => {
+    const stripped = plain(text)
+      .replace(/\boct[0-9A-Za-z…]{5,}/g, '')
+      .replace(/\b0x[0-9a-fA-F]+\b/g, '')
+      .replace(/\bSo1ana[0-9A-Za-z…]+\b/g, '')
+      .replace(/\b445yTAAk[0-9A-Za-z…]+\b/g, '')
+      .replace(/https?:\/\/\S+/g, '')
+      .replace(/\boctra_[a-zA-Z0-9_]+\b/g, '')
+      .replace(/[A-Za-z0-9]+…[A-Za-z0-9]+/g, '');
+    const hits = stripped.match(/\b[A-Za-z]*[A-Z][a-z][A-Za-z]*\b/g) || [];
+    return [...new Set(hits.filter(w => !acronyms.has(w)))];
+  };
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  const app = demoWorkspace('0.6.1');
+  app.feed = exampleChat();
+  for (const tab of sections) {
+    app.tab = tab;
+    assert.deepEqual(stray(frame(app, t, 155, 38).join('\n')), [], tab + ' wide');
+    assert.deepEqual(stray(frame(app, t, 79, 24).join('\n')), [], tab + ' compact');
+  }
+  app.tab = 'home';
+  app.showOverview = false;
+  assert.deepEqual(stray(frame(app, t, 120, 30).join('\n')), [], 'expanded chat');
+  app.showOverview = true;
+  app.feed = [];
+  assert.deepEqual(stray(frame(app, t, 155, 38).join('\n')), [], 'empty desktop');
+  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.1', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.1', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
+  const cp = chatPreview(app);
+  assert.deepEqual(stray([cp.title, cp.description, ...cp.fields.flat()].join(' ')), [], 'chat preview');
+  for (const args of [['help'], ['help', 'all'], ['privacy']]) {
+    const res = spawnSync(process.execPath, [cli, ...args], { env: { HOME: home, OCTRA_HOME: home, TERM: 'dumb', PATH: '' }, encoding: 'utf8', timeout: 5000 });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(stray(res.stdout), [], args.join(' '));
+  }
 });

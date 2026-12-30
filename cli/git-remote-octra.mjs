@@ -8,9 +8,9 @@ const main = 'refs/heads/main';
 const write = s => process.stdout.write(s + '\n');
 async function serve() {
   const address = circleRemote(process.argv[3] || process.argv[2]);
-  if (process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT) throw new Error('use a personal terminal for Circle Git');
+  if (process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT) throw new Error('use a personal terminal for circle git');
   const session = await pingSession();
-  if (!session?.unlocked) throw new Error('unlock this Circle with octra unlock --no-shell');
+  if (!session?.unlocked) throw new Error('unlock this circle with octra unlock --no-shell');
   const run = req => withSaveProgress(report => sessionCall('workspace_record',
     { ...req, session_id: session.session_id }, undefined, undefined, report), Boolean(req.options?.confirm));
   const repo = gitWorkspace(process.cwd(), process.env.GIT_DIR);
@@ -33,7 +33,7 @@ async function serve() {
     } else if (line.startsWith('fetch ') || line.startsWith('push ')) {
       batch.push(line);
     } else if (line === '' && batch.length) {
-      if (!state) throw new Error('read the Circle reference before transfer');
+      if (!state) throw new Error('read the circle reference before transfer');
       if (batch[0].startsWith('fetch ')) {
         if (batch.some(q => q.split(' ')[1] !== state.tip)) throw new Error('only main is available');
         await fetchGit(repo, run, state);
@@ -42,8 +42,8 @@ async function serve() {
           if (batch.length !== 1 || !/^push (?:refs\/heads\/main|HEAD):refs\/heads\/main$/.test(batch[0])) throw new Error('only fast-forward pushes of main are supported');
           if (repo.git(['symbolic-ref','--quiet','HEAD']) !== main) throw new Error('switch to main first');
           const result = await pushGit(repo, run, state, { dryRun, confirm: process.env.OCTRA_GIT_REVIEW || '' });
-          if (result.confirm && !dryRun) throw new Error('review the paid Circle update with octra push, then run octra push --save ' + result.confirm);
-          if (result.tx_hash) console.error('Octra reference receipt  ' + clean(result.tx_hash));
+          if (result.confirm && !dryRun) throw new Error('review the paid circle update with octra push, then run octra push --save ' + result.confirm);
+          if (result.tx_hash) console.error('octra reference receipt  ' + clean(result.tx_hash));
           write('ok ' + main);
         } catch (err) {
           write('error ' + main + ' ' + clean(err.message));
@@ -52,7 +52,7 @@ async function serve() {
       batch.length = 0;
       write('');
     } else if (!line) break;
-    else throw new Error('unsupported Circle Git operation');
+    else throw new Error('unsupported circle git operation');
   }
 }
 serve().catch(err => {

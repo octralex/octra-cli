@@ -249,8 +249,8 @@ test('Circle-only sandbox blocks unsupported adapters before dispatch and /dir e
   assert.equal(checkDispatchAccess({ agentId: 'codex' }).ok, false);
   assert.equal(checkDispatchAccess({ agentId: 'codex' }).code, 'CIRCLE_ONLY_UNSUPPORTED');
   assert.equal(checkDispatchAccess({ agentId: 'codex', allowUnrestricted: true }).mode, 'unrestricted');
-  assert.equal(describeAccessScope({ agentId: 'claude' }), 'Circle only');
-  assert.equal(describeAccessScope({ agentId: 'codex' }), 'Circle-only unverified');
+  assert.equal(describeAccessScope({ agentId: 'claude' }), 'circle only');
+  assert.equal(describeAccessScope({ agentId: 'codex' }), 'circle-only unverified');
   assert.equal(isSensitiveRootDir(os.homedir()), true);
   assert.equal(isSensitiveRootDir('/'), true);
 
@@ -405,7 +405,7 @@ test('Make handoff uses single selected excerpt, defaults review to Back, avoids
     assert.equal(createdHandoffs.length, 1);
     assert.match(createdHandoffs[0].body, /Anyone can tip; only owner can withdraw/);
     assert.doesNotMatch(createdHandoffs[0].body, /unrelated turn 1/);
-    assert.match(createdHandoffs[0].summary, /Done when:/);
+    assert.match(createdHandoffs[0].summary, /done when:/);
     assert.equal(extractDoneWhen(createdHandoffs[0]), 'Withdrawal test passes for owner and fails for stranger.');
 
     await actions.submit('/decision Ship Resume work in 0.6.0');
@@ -414,10 +414,10 @@ test('Make handoff uses single selected excerpt, defaults review to Back, avoids
     assert.equal(parseWorkspaceCharter(app.memory).slot, 'memory/charter');
 
     const doneJob = app.handoffs.find(h => h.status === 'done');
-    assert.equal(jobLifecycleLabel(doneJob, null), 'Agent reported done');
+    assert.equal(jobLifecycleLabel(doneJob, null), 'agent reported done');
     saveHandoffReview(circleId, doneJob.hid, { status: 'reviewed', note: 'Checked tests' });
     const reviews = loadHandoffReviews(circleId);
-    assert.equal(jobLifecycleLabel(doneJob, reviews[String(doneJob.hid)]), 'Reviewed by you');
+    assert.equal(jobLifecycleLabel(doneJob, reviews[String(doneJob.hid)]), 'reviewed by you');
 
     const resume = summarizeResumeWork({
       memory: app.memory,
@@ -457,7 +457,7 @@ test('Ctrl+G separates goes now vs can fetch later, ephemeral chat stays off dis
     assert.match(map['goes now'], /memory\/charter/);
     assert.match(map['can fetch later'], /public_rpc_hint/);
     assert.match(map['file warning'], /myapp/);
-    assert.match(map['on this Mac'], /No project folder or shell access/);
+    assert.match(map['on this mac'], /no project folder or shell access/);
 
     assert.equal(isEphemeralChat(), false);
     setEphemeralChat(true);

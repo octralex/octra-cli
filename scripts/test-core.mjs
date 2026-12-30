@@ -450,10 +450,10 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
 
   const pbMain = buildAgentsPlaybook({ cloudName: 'prod', networkId: 'mainnet', circleId: generateWallet().address });
   assert.match(pbMain, /https:\/\/octrascan\.io\/tx\.html\?hash=/);
-  assert.match(pbMain, /Circle privacy: unknown/);
+  assert.match(pbMain, /circle privacy: unknown/);
   assert.ok(Buffer.byteLength(pbMain, 'utf8') < 14000);
   const pbPub = buildAgentsPlaybook({ cloudName: 'prod', networkId: 'mainnet', circleId: generateWallet().address, privacyClass: 'public' });
-  assert.match(pbPub, /Circle privacy: public/);
+  assert.match(pbPub, /circle privacy: public/);
   const bWithPb = buildCloudBriefing({
     circleId: generateWallet().address,
     agentId: 'claude',
@@ -1022,8 +1022,8 @@ test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx histor
   assert.match(validateRecipientSyntax('vitalik.eth', 'solana'), /EVM wallets/);
   assert.match(validateRecipientSyntax('vitalik.eth', 'octra'), /EVM wallets/);
   assert.equal(validateRecipientSyntax('toly.sol', 'solana'), '');
-  assert.match(validateRecipientSyntax('toly.sol', 'evm'), /Solana wallets/);
-  assert.match(validateRecipientSyntax('toly.sol', 'octra'), /Solana wallets/);
+  assert.match(validateRecipientSyntax('toly.sol', 'evm'), /solana wallets/);
+  assert.match(validateRecipientSyntax('toly.sol', 'octra'), /solana wallets/);
   assert.match(validateRecipientSyntax('alice.xyz', 'evm'), /unsupported domain/);
   assert.equal(validateRecipientSyntax('studio', 'evm', { knownWallets: [{ name: 'studio' }] }), '');
   assert.equal(parseIntent('send 0.01 eth vitalik.eth').to, 'vitalik.eth');
@@ -1124,7 +1124,7 @@ test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx histor
     assert.equal(ens.address, '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045');
     assert.equal(ens.resolved_from, 'ens');
     await assert.rejects(resolveEnsName('missing.eth', { rpcUrl }), /no resolver/);
-    await assert.rejects(resolveEnsName('offchain.eth', { rpcUrl }), /CCIP-Read/);
+    await assert.rejects(resolveEnsName('offchain.eth', { rpcUrl }), /CCIP-read/);
 
     const sns = await resolveSnsName('toly.sol', { rpcUrl });
     assert.equal(sns.address, '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY');
@@ -1232,7 +1232,7 @@ test('v0.5.0 models, custom agents, routines, pure-JS stealth scan, and ownerTok
     assert.equal(parsedDoc.routines.length, 1);
     assert.equal(parsedDoc.rev, 2);
     assert.match(formatCrontabLine(job), /octra-routine:/);
-    assert.match(buildCloudRoutineGuide(job, { circleId: 'oct' + '1'.repeat(44), network: 'devnet' }), /Cloud Routines/);
+    assert.match(buildCloudRoutineGuide(job, { circleId: 'oct' + '1'.repeat(44), network: 'devnet' }), /cloud routines/);
 
     const nodeCrypto = (await import('node:crypto')).default;
     const receiver = generateWallet();

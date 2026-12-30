@@ -342,7 +342,7 @@ test('scoped expansion refuses all writes and ordinary imports still work',async
   const dep=await fresh('scoped');
   first.testLimit=10000;
   const n=writes.length;
-  await assert.rejects(save(dep.client,draft('Too full'),{expandOnce:true}),/public Circle/);
+  await assert.rejects(save(dep.client,draft('Too full'),{expandOnce:true}),/public circle/);
   assert.equal(writes.length,n);
   assert.equal(first.viewJson('get_meta').archived,false);
   first.testLimit=0;
@@ -411,7 +411,7 @@ gitTest('two independent Git worktrees, paid review, stale writer, two linked Ci
   fs.writeFileSync(path.join(a,'private.bin'),'excluded');
   commit(one,'Unsupported file');
   const n=writes.length;
-  await assert.rejects(syncCheckout(open,a),/regular Markdown/);
+  await assert.rejects(syncCheckout(open,a),/regular markdown/);
   assert.equal(writes.length,n);
 });
 
@@ -441,7 +441,7 @@ gitTest('CLI + unmodified git clone, fetch, push and pull against a disposable C
   fs.writeFileSync(file,source,{mode:0o600});
   const plan=await cli(['handoff','import',file]);
   assert.equal(plan.recipient,'agy');
-  assert.match((await shell(['handoff','preview',file])).stdout,/Powered by Egregore/);
+  assert.match((await shell(['handoff','preview',file])).stdout,/powered by egregore/);
   assert.equal(fs.existsSync(path.join(home,'config.json')),false);
   const server=await startSessionServer(c,{ttlSec:600});
   t.after(()=>server.close());
@@ -463,8 +463,8 @@ gitTest('CLI + unmodified git clone, fetch, push and pull against a disposable C
   c.rpc.resolveFee=async ()=>'10000';
   assert.equal((await cli(['push'],a)).estimated_oct,String(preview.max_writes / 100));
   const cost=(await shell(['push'],a)).stdout.replace(/\s+/g,' ');
-  assert.match(cost,/Fees can change/);
-  assert.match(cost,/1 commit · 2 Markdown files/);
+  assert.match(cost,/fees can change/);
+  assert.match(cost,/1 commit · 2 markdown files/);
   await git(['push','--dry-run','origin','main'],a);
   await assert.rejects(git(['push','origin','main'],a),/octra push/);
   assert.equal(writes.length,count);
@@ -486,7 +486,7 @@ gitTest('CLI + unmodified git clone, fetch, push and pull against a disposable C
   assert.equal(fs.readFileSync(path.join(a,'memory/ops.md'),'utf8'),'# Operations\n\nFollow the next receipt.\n');
   assert.equal((await cli(['capacity'])).root,dep.circle_id);
   const unknown='oct'+'H'.repeat(44);
-  await assert.rejects(git(['ls-remote','octra://'+unknown+'/memory']),/different Circle/);
+  await assert.rejects(git(['ls-remote','octra://'+unknown+'/memory']),/different circle/);
 });
 process.on('exit', () => fs.rmSync(home, { recursive: true, force: true }));
 
@@ -594,7 +594,7 @@ gitTest('a reviewed Git edit becomes shared memory only through explicit share',
  await c.putContext({slot:'memory/charter',body:'# Charter\n\nNewer.\n',expectedRev:1,pin:true});
  const n=writes.length;
  await assert.rejects(run({action:'checkout-share',options:{...content,confirm:plan.confirm}}),/changed/);
- await assert.rejects(run({action:'checkout-share',options:{...content,address:'oct'+'Z'.repeat(44)}}),/different Circle/);
+ await assert.rejects(run({action:'checkout-share',options:{...content,address:'oct'+'Z'.repeat(44)}}),/different circle/);
  assert.equal(writes.length,n);
  const review=await run({action:'checkout-share',options:content});
  const stored=await run({action:'checkout-share',options:{...content,confirm:review.confirm}});
@@ -611,8 +611,8 @@ gitTest('a reviewed Git edit becomes shared memory only through explicit share',
  assert.equal(checkoutNote(path.join(linkDir,'memory/charter.md'),linkDir).slot,'memory/charter');
  assert.equal(checkoutNote(path.join(linkDir,'memory/charter.md'),fs.realpathSync(linkDir)).slot,'memory/charter');
  fs.symlinkSync(path.join(dir,'memory/charter.md'),path.join(dir,'memory/alias.md'));
- assert.throws(()=>checkoutNote('memory/alias.md',linkDir),/ordinary folders and Markdown files/);
- assert.throws(()=>checkoutNote(path.join(linkDir,'memory/alias.md'),dir),/ordinary folders and Markdown files/);
+ assert.throws(()=>checkoutNote('memory/alias.md',linkDir),/ordinary folders and markdown files/);
+ assert.throws(()=>checkoutNote(path.join(linkDir,'memory/alias.md'),dir),/ordinary folders and markdown files/);
 });
 test('ambiguous job receipt is reconciled without retrying creation or assigning twice',async t=>{
   const {writes}=installHost(t);
@@ -634,7 +634,7 @@ test('interrupted before creating a job keeps the source and never resubmits sil
   t.mock.method(c,'createHandoff',async()=>{throw new Error('pending');});
   await assert.rejects(save(c,source),/source saved/);
   const n=writes.length;
-  await assert.rejects(save(await reopen(d),source),/No repeat/);
+  await assert.rejects(save(await reopen(d),source),/no repeat/);
   assert.equal(writes.length,n);
   assert.equal(await readHandoffMarkdown(c,previewHandoff(source).sha256),source);
 });
@@ -659,11 +659,11 @@ test('TUI record preview, queue, read original, save, browse and export without 
     client:c, notify(){},busy(){},open(...args){result.open=args},refresh:async()=>{},
     ask:async()=>answers.shift(),
     pick:async(title,options,description,initial,layout)=>{
-      if (title==='review Markdown') {
+      if (title==='review markdown') {
         assert.equal(options[0].value,'back');
         assert.equal(layout.review,true);
         assert.match(description,/receipt matches/);
-        assert.match(description,/No agent will start/);
+        assert.match(description,/no agent will start/);
       }
       return choices.shift();
     },
@@ -700,10 +700,10 @@ test('discover records via slash commands, with a working offline tour and no se
   await act.submit('/records');
   await act.submit('/capacity');
   await act.submit('/checkout');
-  assert.equal(log[0][1],'Powered by Egregore');
+  assert.equal(log[0][1],'powered by egregore');
   assert.match(log[2][1],/egregore-capture\/v1/);
-  assert.match(log[3][0],/Circle storage/);
-  assert.match(log[4][0],/Powered by Egregore/);
+  assert.match(log[3][0],/circle storage/);
+  assert.match(log[4][0],/powered by egregore/);
   assert.deepEqual(commands.map(c=>c.cmd),commands.map(c=>c.cmd).sort((a,b)=>a.localeCompare(b)));
 });
 
@@ -732,7 +732,7 @@ test('a changed or unverifiable parent link refuses historical reads',async t=>{
    const v=original(method,args);
    return method==='get_meta'?{...v,next_circle:'oct'+'H'.repeat(44)}:v;
  });
- await assert.rejects(workspaceOperation(c,{action:'capacity'}),/verify the previous Circle/);
+ await assert.rejects(workspaceOperation(c,{action:'capacity'}),/verify the previous circle/);
 });
 test('an older recovery record and a password-free session both follow the verified chain',async t=>{
  installHost(t);
@@ -890,7 +890,7 @@ test('Git cost is a read-only estimate from current Circle usage and fee setting
   assert.equal(q.estimated_oct,'0.135');
   assert.equal(seen,1);
   assert.equal(writes.length,count);
-  await assert.rejects(workspaceOperation(client,{...req,max_writes:0}),/invalid Git/);
+  await assert.rejects(workspaceOperation(client,{...req,max_writes:0}),/invalid git/);
   client.rpc.call=async()=>{throw Error('unavailable');};
   await assert.rejects(workspaceOperation(client,req),/unavailable/);
   assert.equal(writes.length,count);

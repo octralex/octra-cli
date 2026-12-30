@@ -1388,6 +1388,6 @@ test('scoped rollover refuses before locking parent, privacy class validates str
   const rolled = await depPublic.client.rollover(wasmPath);
   assert.equal(rolled.next_circle, c2);
   const migratedPlaybook = await depPublic.client.getContext('agents.md');
-  assert.ok(migratedPlaybook.body.includes(`- Circle ID: ${c2}`));
+  assert.ok(migratedPlaybook.body.includes(`- circle ID: ${c2}`));
   assert.ok(migratedPlaybook.body.includes('- custom owner rule'));
 });

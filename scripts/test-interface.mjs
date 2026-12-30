@@ -423,8 +423,8 @@ test('CLI, SDK and MCP interoperate through the same disposable owner review que
     assert.equal(init.serverInfo.name, 'octra');
     assert.equal(init.serverInfo.version, fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim());
     const names = list.tools.map(o => o.name);
-    assert.equal(new Set(names).size, 23);
-    assert.ok(names.includes('cloud_wallet_propose_tx') && names.includes('cloud_wallet_propose_sign') && names.includes('cloud_circle_propose_compute'));
+    assert.equal(new Set(names).size, 24);
+    assert.ok(names.includes('cloud_docs') && names.includes('cloud_wallet_propose_tx') && names.includes('cloud_wallet_propose_sign') && names.includes('cloud_circle_propose_compute'));
     assert.ok(!names.includes('cloud_wallet_approve'));
   } finally { await server.close(); }
 });
@@ -644,7 +644,7 @@ test('agent and wallet shortcuts select only relevant pending requests', () => {
   assert.deepEqual(ids(), [8]);
   const screen = frame(app, t, 105, 30).join('\n');
   assert.match(screen, /a approvals/);
-  assert.match(screen, /MCP . 23 tools/);
+  assert.match(screen, /MCP . 24 tools/);
   app.tab = 'wallets';
   assert.deepEqual(ids(), [8]);
   app.cursor.wallets = 1;
@@ -1867,7 +1867,7 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
     return [...new Set(hits.filter(w => !acronyms.has(w)))];
   };
   const t = theme({ NO_COLOR: '1' }, true, true);
-  const app = demoWorkspace('0.6.2');
+  const app = demoWorkspace('0.6.3');
   app.feed = exampleChat();
   for (const tab of sections) {
     app.tab = tab;
@@ -1880,8 +1880,8 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
   app.showOverview = true;
   app.feed = [];
   assert.deepEqual(stray(frame(app, t, 155, 38).join('\n')), [], 'empty desktop');
-  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.2', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
-  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.2', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.3', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.3', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
   const cp = chatPreview(app);
   assert.deepEqual(stray([cp.title, cp.description, ...cp.fields.flat()].join(' ')), [], 'chat preview');
   for (const args of [['help'], ['help', 'all'], ['privacy'], ['docs']]) {
@@ -1893,7 +1893,7 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
 
 test('home desktop fills full terminal consistently with other tabs and wallets fields stay aligned inline', () => {
   const t = theme({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }, true, true);
-  const app = demoWorkspace('0.6.2');
+  const app = demoWorkspace('0.6.3');
   app.feed = exampleChat();
   for (const [w, h] of [[155, 38], [245, 70]]) {
     app.tab = 'home';

@@ -50,6 +50,10 @@ Inspect encrypted secrets metadata, built-in `octra` and external chain wallets,
 
 ```bash
 node __CLOUD_CLI__ docs
+node __CLOUD_CLI__ docs search "<query>"
+node __CLOUD_CLI__ docs get <route|slug>
+node __CLOUD_CLI__ docs ls
+node __CLOUD_CLI__ docs sync
 node __CLOUD_CLI__ secret ls
 node __CLOUD_CLI__ wallet ls
 node __CLOUD_CLI__ wallet balance octra
@@ -72,6 +76,10 @@ node __CLOUD_CLI__ compute <circle_id> <method> --graph-root <hex64> --model-roo
   - Octra bridge vault (AML program): `oct5MrNfjiXFNRDLwsodn8Zm9hDKNGAYt3eQDCQ52bSpCHq`
   - `OCT -> wOCT` locks OCT in the mainnet vault, waits for relayer header/proof, then claims on Ethereum (`https://bridge.octra.org/`).
   - `wOCT -> OCT` burns `wOCT` on Ethereum mainnet and releases OCT on Octra mainnet (`https://docs.octra.org/oct-docs/bridging/`).
-- Run `node __CLOUD_CLI__ docs` for the full offline protocol, privacy/PVAC, Circle, AML, and JSON-RPC reference.
+- Run `node __CLOUD_CLI__ docs
+node __CLOUD_CLI__ docs search "<query>"
+node __CLOUD_CLI__ docs get <route|slug>
+node __CLOUD_CLI__ docs ls
+node __CLOUD_CLI__ docs sync` for the full offline protocol, privacy/PVAC, Circle, AML, and JSON-RPC reference.
 
 Always identify yourself with `--agent kimi` (or `--from kimi`) so attribution stays clear across agent lanes.

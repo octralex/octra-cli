@@ -21,6 +21,7 @@ import { getAgentModel, PROVIDER_MODELS, saveAgentModel } from '../lib/models.mj
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { pvacRequirementMessage } from '../lib/octra-privacy.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
+import { getDocsCacheStatus, listCachedDocs, queryDocsCache, syncOctraDocs } from '../lib/docs-sync.mjs';
 import { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS } from '../lib/octra-docs.mjs';
 import {
   buildRecoveryRecord,
@@ -209,9 +210,86 @@ async function main() {
     return;
   }
   if (cmd === 'docs') {
+    const sub = String(pos[1] || '').trim().toLowerCase();
     const netId = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || 'mainnet'));
-    const text = buildOctraDocsReference({ networkId: netId, rpcUrl: opts.rpc || '' });
-    if (opts.json) printOut({ network: netId, bridge: OCTRA_BRIDGE_CONTRACTS, urls: OCTRA_DOCS_URLS, reference: text }, true);
+    if (sub === 'sync' || sub === 'refresh') {
+      const res = await syncOctraDocs({
+        docsCircleId: opts.circle || '',
+        rpcUrl: opts.rpc || (netId === 'devnet' ? 'https://devnet.octrascan.io/rpc' : 'https://octra.network/rpc'),
+        force: Boolean(opts.force),
+        minIntervalMs: 0
+      });
+      if (opts.json) {
+        printOut(res, true);
+      } else if (!res.ok) {
+        throw new Error(`docs sync failed (${res.error || 'offline'})`);
+      } else {
+        console.log(`docs synced via ${res.source}${res.circle_id ? ` (${res.circle_id})` : ''}: ${res.total_pages} pages (${res.fetched} updated, ${res.unchanged} unchanged, ${res.removed} removed)${res.commit ? ` · commit ${res.commit.slice(0, 12)}` : ''}`);
+      }
+      return;
+    }
+    if (sub === 'status') {
+      const st = getDocsCacheStatus();
+      if (opts.json) printOut(st, true);
+      else console.log(`${st.synced ? 'synced' : 'bundled'} · source=${st.source}${st.circle_id ? ` (${st.circle_id})` : ''} · pages=${st.total_pages}${st.commit ? ` · commit=${st.commit.slice(0, 12)}` : ''}${st.configured_docs_circle ? ` · docs_circle=${st.configured_docs_circle}` : ''}`);
+      return;
+    }
+    if (sub === 'ls' || sub === 'list') {
+      const list = listCachedDocs({ networkId: netId });
+      if (opts.json) printOut(list, true);
+      else {
+        console.log(`source: ${list.source}${list.commit ? ` (${list.commit.slice(0, 12)})` : ''} · ${list.pages.length} pages`);
+        for (const p of list.pages) console.log(`  ${p.route.padEnd(44)} ${p.title}`);
+      }
+      return;
+    }
+    if (sub === 'search' || sub === 'find') {
+      const q = pos.slice(2).join(' ').trim() || String(opts.query || '').trim();
+      if (!q) throw new Error('usage: octra docs search <query> [--limit N] [--json]');
+      const res = queryDocsCache({ action: 'search', query: q, limit: Number(opts.limit || 6), networkId: netId });
+      if (opts.json) printOut(res, true);
+      else {
+        console.log(`matches for "${q}" (${res.source}):`);
+        for (const m of res.matches) console.log(`  ${m.route}  ${m.title}\n    ${m.snippet}`);
+        if (!res.matches.length) console.log('  no matches');
+      }
+      return;
+    }
+    if (sub === 'get' || sub === 'read') {
+      const target = pos.slice(2).join(' ').trim() || String(opts.page || '').trim();
+      if (!target) throw new Error('usage: octra docs get <route|slug|title> [--json]');
+      const res = queryDocsCache({ action: 'get', page: target, networkId: netId });
+      if (opts.json) printOut(res, true);
+      else console.log(res.body);
+      return;
+    }
+    if (sub === 'circle') {
+      const target = String(pos[2] || '').trim();
+      const cfg = loadLocalConfig();
+      if (!target) {
+        const cur = cfg.docs_circle_id || null;
+        if (opts.json) printOut({ docs_circle_id: cur }, true);
+        else console.log(cur || '(not configured; using https://docs.octra.org)');
+        return;
+      }
+      if (target.toLowerCase() === 'clear' || target.toLowerCase() === 'none') {
+        delete cfg.docs_circle_id;
+        saveLocalConfig(cfg);
+        if (opts.json) printOut({ ok: true, docs_circle_id: null }, true);
+        else console.log('cleared docs_circle_id; docs sync will use https://docs.octra.org');
+        return;
+      }
+      if (!CIRCLE_RE.test(target)) throw new Error('invalid circle ID (expected 47-character oct... address or "clear")');
+      cfg.docs_circle_id = target;
+      saveLocalConfig(cfg);
+      if (opts.json) printOut({ ok: true, docs_circle_id: target }, true);
+      else console.log(`saved docs_circle_id: ${target}`);
+      return;
+    }
+    if (sub) throw new Error(`unknown docs subcommand: ${sub} (use sync, status, ls, search, get, or circle)`);
+    const st = getDocsCacheStatus();
+    const text = buildOctraDocsReference({ networkId: netId, rpcUrl: opts.rpc || '', cacheStatus: st });
+    if (opts.json) printOut({ network: netId, cache: st, bridge: OCTRA_BRIDGE_CONTRACTS, urls: OCTRA_DOCS_URLS, reference: text }, true);
     else console.log(text);
     return;
   }

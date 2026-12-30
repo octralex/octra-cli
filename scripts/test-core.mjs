@@ -322,7 +322,7 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.throws(() => parseIntent('do something completely unsupported'), /could not parse intent/);
 });
 
-test('session daemon and 23-tool MCP server enforce secret policies, wallet opacity, intents, compute quotes, and approval queue', async () => {
+test('session daemon and 24-tool MCP server enforce secret policies, wallet opacity, intents, docs lookup, compute quotes, and approval queue', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-test-'));
   const sockPath = path.join(tmpDir, 'session.sock');
   const privHex = '0x' + '00'.repeat(31) + '01';
@@ -401,13 +401,19 @@ test('session daemon and 23-tool MCP server enforce secret policies, wallet opac
       reason: 'Run onchain Qwen inference'
     } } }) + '\n');
 
-    for (let i = 0; i < 40 && responses.length < 9; i++) {
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'cloud_docs', arguments: { action: 'search', query: 'bridging wOCT' } } }) + '\n');
+    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'cloud_docs', arguments: { action: 'get', page: 'bridge' } } }) + '\n');
+
+    for (let i = 0; i < 40 && responses.length < 11; i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     mcp.kill();
-    assert.equal(responses.length, 9);
+    assert.equal(responses.length, 11);
     assert.equal(responses[0].result.serverInfo.name, 'octra');
-    assert.equal(responses[1].result.tools.length, 23);
+    assert.equal(responses[1].result.tools.length, 24);
+    assert.match(responses[9].result.content[0].text, /ethereum bridge/);
+    assert.match(responses[9].result.content[0].text, /reference documentation only/);
+    assert.match(responses[10].result.content[0].text, /0x4647e1fE715c9e23959022C2416C71867F5a6E80/);
     assert.match(responses[2].result.content[0].text, /0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf/);
     assert.equal(responses[3].result.isError, true);
     assert.match(responses[3].result.content[0].text, /access denied/);
@@ -872,7 +878,7 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
         return;
       }
       if (mode === 'tools' && calls === 1) {
-        assert.ok(Array.isArray(payload.tools) && payload.tools.length === 23);
+        assert.ok(Array.isArray(payload.tools) && payload.tools.length === 24);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({
           choices: [{
@@ -985,7 +991,7 @@ test('the local model receives a selected handoff and only claims it when reques
   assert.equal(calls.length, 0);
   assert.equal(requests[0].tools, undefined);
   assert.match(requests[0].messages[0].content, /No tools are available/);
-  assert.doesNotMatch(requests[0].messages[0].content, /You have 23 native/);
+  assert.doesNotMatch(requests[0].messages[0].content, /You have 24 native/);
   assert.match(requests[0].messages[0].content, /Compare both totals/);
   assert.match(requests[0].messages[1].content, /Work on handoff #3: Test task/);
   await assert.rejects(run({ handoff: 2, claim: true }), /not found/);
@@ -1009,7 +1015,7 @@ test('the final local reply uses tool results and reports incomplete calls', asy
   const result = await runLocalModelTurn({ config, executeToolFn, prompt: 'status' });
   assert.equal(result.code, 1);
   assert.match(result.stdout, /0 completed, 1 failed/);
-  assert.equal(requests[0].tools.length, 23);
+  assert.equal(requests[0].tools.length, 24);
   assert.equal(requests[1].tools, undefined);
   assert.equal(requests[1].messages.at(-1).role, 'tool');
   assert.equal(result.tool_calls[0].ok, false);
@@ -1321,5 +1327,195 @@ test('v0.5.0 models, custom agents, routines, pure-JS stealth scan, and ownerTok
     if (prevHome === undefined) delete process.env.OCTRA_HOME;
     else process.env.OCTRA_HOME = prevHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('diff-only docs sync supports onchain docs circle, HTTP llms.txt verification, hash guards, and cloud_docs queries', async () => {
+  const cryptoMod = await import('node:crypto');
+  const {
+    buildDocsManifest,
+    diffDocsManifest,
+    estimateCircleAssetFeeFloor,
+    getDocsCacheStatus,
+    parseLlmsTxt,
+    planDocsCircleSync,
+    queryDocsCache,
+    syncDocsFromCircle,
+    syncDocsFromHttp,
+    validateDocsManifest
+  } = await import('../lib/docs-sync.mjs');
+
+  const sha = s => cryptoMod.createHash('sha256').update(Buffer.from(s, 'utf8')).digest('hex');
+  const llmsV1 = [
+    '# octra documentation',
+    '',
+    '## welcome to octra',
+    '',
+    'https://docs.octra.org/',
+    '',
+    'octra overview content.',
+    '',
+    '## bridging',
+    '',
+    'https://docs.octra.org/oct-docs/bridging/',
+    '',
+    'bridge OCT and wOCT on mainnet via bridge.octra.org.',
+    '',
+    '## stealth transactions',
+    '',
+    'https://docs.octra.org/user-docs/stealth-transactions/',
+    '',
+    'send encrypted OCT and claim stealth outputs.'
+  ].join('\n');
+
+  const pagesV1 = parseLlmsTxt(llmsV1);
+  assert.equal(pagesV1.length, 3);
+  assert.deepEqual(pagesV1.map(p => p.slug), ['index', 'oct-docs--bridging', 'user-docs--stealth-transactions']);
+
+  const llmsV2 = llmsV1
+    .replace('bridge OCT and wOCT on mainnet via bridge.octra.org.', 'bridge OCT and wOCT with burnToOctra updated.')
+    .replace(/\n## stealth transactions[\s\S]*$/, '');
+  const pagesV2 = parseLlmsTxt(llmsV2);
+  assert.equal(pagesV2.length, 2);
+
+  const plan1 = planDocsCircleSync({ pages: pagesV1, commit: 'aaaa1111' });
+  assert.equal(plan1.total_uploads, 4);
+  assert.equal(estimateCircleAssetFeeFloor(2000), 5000);
+  assert.equal(estimateCircleAssetFeeFloor(166000), 80000);
+  const planNoDiff = planDocsCircleSync({ pages: pagesV1, onchainManifest: plan1.manifest, commit: 'aaaa1111' });
+  assert.equal(planNoDiff.total_uploads, 0);
+  assert.equal(planNoDiff.unchanged_count, 3);
+  const plan2 = planDocsCircleSync({ pages: pagesV2, onchainManifest: plan1.manifest, commit: 'bbbb2222' });
+  assert.equal(plan2.diff.updated.length, 1);
+  assert.equal(plan2.diff.unchanged.length, 1);
+  assert.equal(plan2.diff.removed.length, 1);
+  assert.equal(plan2.total_uploads, 2);
+  assert.deepEqual(plan2.uploads.map(u => u.path), ['/pages/oct-docs--bridging.md', '/manifest.json']);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-docs-diff-'));
+  try {
+    assert.equal(getDocsCacheStatus({ stateDir: tmpDir }).synced, false);
+    const bundled = queryDocsCache({ action: 'search', query: 'wOCT', stateDir: tmpDir });
+    assert.equal(bundled.source, 'bundled');
+    assert.ok(bundled.matches.length > 0);
+
+    const docsCircleId = generateWallet().address;
+    let activeAssets = new Map();
+    const putAssets = (plan) => {
+      activeAssets = new Map();
+      for (const p of plan.manifest.pages) {
+        const body = (plan.uploads.find(u => u.slug === p.slug)?.body)
+          || pagesV1.find(x => x.slug === p.slug)?.body
+          || pagesV2.find(x => x.slug === p.slug)?.body;
+        activeAssets.set(`/pages/${p.slug}.md`, body);
+      }
+      activeAssets.set('/manifest.json', JSON.stringify(plan.manifest));
+    };
+    putAssets(plan1);
+
+    const circleCalls = [];
+    const fakeRpc = {
+      url: 'https://offline.invalid',
+      async call(method, [cid, assetPath]) {
+        assert.equal(method, 'circle_asset');
+        assert.equal(cid, docsCircleId);
+        circleCalls.push(assetPath);
+        const body = activeAssets.get(assetPath);
+        if (body == null) return { error: { code: 112, message: 'not found' } };
+        const buf = Buffer.from(body, 'utf8');
+        return { result: { body_b64: buf.toString('base64'), blob_hash: sha(body), resource_mode: 'public_resources' } };
+      }
+    };
+
+    const c1 = await syncDocsFromCircle({ circleId: docsCircleId, rpc: fakeRpc, stateDir: tmpDir });
+    assert.equal(c1.source, 'circle');
+    assert.equal(c1.fetched, 3);
+    assert.equal(c1.unchanged, 0);
+    assert.equal(circleCalls.length, 4);
+
+    circleCalls.length = 0;
+    const c2 = await syncDocsFromCircle({ circleId: docsCircleId, rpc: fakeRpc, stateDir: tmpDir });
+    assert.equal(c2.fetched, 0);
+    assert.equal(c2.unchanged, 3);
+    assert.deepEqual(circleCalls, ['/manifest.json']);
+
+    putAssets(plan2);
+    circleCalls.length = 0;
+    const c3 = await syncDocsFromCircle({ circleId: docsCircleId, rpc: fakeRpc, stateDir: tmpDir });
+    assert.equal(c3.fetched, 1);
+    assert.equal(c3.unchanged, 1);
+    assert.equal(c3.removed, 1);
+    assert.deepEqual(circleCalls, ['/manifest.json', '/pages/oct-docs--bridging.md']);
+
+    const searchRes = queryDocsCache({ action: 'search', query: 'burnToOctra', stateDir: tmpDir });
+    assert.equal(searchRes.source, 'circle');
+    assert.equal(searchRes.matches[0].slug, 'oct-docs--bridging');
+    const pageRes = queryDocsCache({ action: 'get', page: '/oct-docs/bridging/', stateDir: tmpDir });
+    assert.match(pageRes.body, /burnToOctra updated/);
+    assert.throws(() => queryDocsCache({ action: 'get', page: 'stealth', stateDir: tmpDir }), /not found/);
+
+    assert.throws(() => validateDocsManifest({
+      schema: 'octra-docs-manifest-v1',
+      pages: [{ slug: '../escape', route: '/x/', title: 'bad', sha256: 'a'.repeat(64), bytes: 10 }]
+    }), /invalid docs manifest page slug/);
+
+    activeAssets.set('/pages/oct-docs--bridging.md', 'TAMPERED CONTENT');
+    const badManifest = { ...plan2.manifest, pages: plan2.manifest.pages.map(p => p.slug === 'oct-docs--bridging' ? { ...p, sha256: 'f'.repeat(64) } : p) };
+    activeAssets.set('/manifest.json', JSON.stringify(badManifest));
+    await assert.rejects(syncDocsFromCircle({ circleId: docsCircleId, rpc: fakeRpc, stateDir: tmpDir }), /integrity mismatch/);
+
+    await assert.rejects(syncDocsFromHttp({ baseUrl: 'https://evil.example', stateDir: tmpDir }), /official origin/);
+
+    const httpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-docs-http-'));
+    try {
+      let llmsHits = 0;
+      let curLlms = llmsV1;
+      let curCommit = '1111aaaa';
+      let curEtag = '"v1"';
+      const mockFetch = async (url, opts = {}) => {
+        if (url.endsWith('/release.json')) {
+          if (opts.headers?.['If-None-Match'] === curEtag) {
+            return { status: 304, ok: false, headers: new Headers({ etag: curEtag }) };
+          }
+          return {
+            status: 200,
+            ok: true,
+            headers: new Headers({ etag: curEtag }),
+            async json() { return { commit: curCommit, files: { 'llms.txt': sha(curLlms) } }; }
+          };
+        }
+        if (url.endsWith('/llms.txt')) {
+          llmsHits++;
+          return { status: 200, ok: true, async arrayBuffer() { return Buffer.from(curLlms, 'utf8'); } };
+        }
+        return { status: 404, ok: false };
+      };
+      const h1 = await syncDocsFromHttp({ baseUrl: 'https://mock.local', stateDir: httpDir, fetchFn: mockFetch, allowCustomOrigin: true });
+      assert.equal(h1.fetched, 3);
+      assert.equal(llmsHits, 1);
+
+      const h2 = await syncDocsFromHttp({ baseUrl: 'https://mock.local', stateDir: httpDir, fetchFn: mockFetch, allowCustomOrigin: true });
+      assert.equal(h2.fetched, 0);
+      assert.equal(h2.unchanged, 3);
+      assert.equal(llmsHits, 1);
+
+      curLlms = llmsV2;
+      curCommit = '2222bbbb';
+      curEtag = '"v2"';
+      const h3 = await syncDocsFromHttp({ baseUrl: 'https://mock.local', stateDir: httpDir, fetchFn: mockFetch, allowCustomOrigin: true });
+      assert.equal(h3.fetched, 1);
+      assert.equal(h3.unchanged, 1);
+      assert.equal(h3.removed, 1);
+      assert.equal(llmsHits, 2);
+
+      const badFetch = async (url) => url.endsWith('/release.json')
+        ? { status: 200, ok: true, headers: new Headers(), async json() { return { commit: 'bad', files: { 'llms.txt': '0'.repeat(64) } }; } }
+        : { status: 200, ok: true, async arrayBuffer() { return Buffer.from(llmsV2, 'utf8'); } };
+      await assert.rejects(syncDocsFromHttp({ baseUrl: 'https://mock.local', stateDir: httpDir, force: true, fetchFn: badFetch, allowCustomOrigin: true }), /SHA-256 mismatch/);
+    } finally {
+      fs.rmSync(httpDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

@@ -1,6 +1,6 @@
 {
   "name": "octra-cli",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "zero-dependency octra cli, js sdk, built-in wallet & intent engine, and encrypted onchain agent workspace (circles, handoffs, secrets vault, and eth/solana wallets across claude code, codex, kimi, and antigravity).",
   "type": "module",
   "license": "MIT",
@@ -14,6 +14,7 @@
     "./chains": "./lib/chains.mjs",
     "./compute": "./lib/compute.mjs",
     "./docs": "./lib/octra-docs.mjs",
+    "./docs-sync": "./lib/docs-sync.mjs",
     "./client": "./lib/client.mjs"
   },
   "repository": {

@@ -172,6 +172,29 @@ export {
 } from './lib/setup-state.mjs';
 export { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from './lib/playbook.mjs';
 export { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS } from './lib/octra-docs.mjs';
+export {
+  buildDocsManifest,
+  DEFAULT_DOCS_BASE_URL,
+  DEFAULT_DOCS_CIRCLE_ID,
+  diffDocsManifest,
+  DOCS_MANIFEST_SCHEMA,
+  estimateCircleAssetFeeFloor,
+  getDocsCacheDir,
+  getDocsCacheStatus,
+  getCachedDocPage,
+  listCachedDocs,
+  normalizeDocRoute,
+  parseLlmsTxt,
+  planDocsCircleSync,
+  queryDocsCache,
+  resolveConfiguredDocsCircle,
+  routeToSlug,
+  searchCachedDocs,
+  syncDocsFromCircle,
+  syncDocsFromHttp,
+  syncOctraDocs,
+  validateDocsManifest
+} from './lib/docs-sync.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
 export { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from './lib/rpc.mjs';
 export {

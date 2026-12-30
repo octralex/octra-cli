@@ -19,31 +19,28 @@ octra
 
 You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.mjs` in place of `octra` to run that revision.
 
-Create a workspace, enter the Circle ID and password of an existing one, or select **3** and press **Enter** to explore offline. Devnet uses test OCT. Mainnet uses real OCT. Creating a Circle generates or imports a wallet, waits for funding, then deploys the bundled Circle program (`--privacy scoped` by default; pass `--privacy public` for password-only join or shard rollover). Save all three recovery items in a password manager: your workspace password, Circle ID, and (for default private `scoped` Circles) the password-encrypted `V2:` recovery vault shown after deployment. The primary wallet is called `octra` and pays for Circle writes.
+Create or resume a workspace, restore from a recovery file or Circle ID + password, or select **3** and press **Enter** to explore offline. Devnet uses test OCT (`Scoped Circle · encrypted contents` by default). Mainnet uses real OCT (`Public Circle · encrypted contents` by default, because mainnet Circle code must be public while notes, decisions, handoffs, secrets, and vault keys stay encrypted client-side). Setup walks through arrow-selectable steps, checks existing pending wallets and receipts before creating new keys, warns that your handle is public onchain, separates funding confirmation from explicit deployment consent, saves a versioned recovery file (`.octra.json`) separately from your password with a read-only restore check, and makes the 3 starter notes optional. Octra cannot reset your password.
 
-Connect installed agents during setup or later under **agents**. Claude Code, Codex and Antigravity use MCP. Kimi uses its skill and the CLI. Agent connections are local to the machine where the CLI runs.
+Connect installed agents during setup or later under **3 agents**. Agents start in **Circle-only mode** by default (no local files or shell access). Unsupported adapters are blocked before dispatch until you switch to an enforced Circle-only agent (`Claude Code` or `@local`) or explicitly allow local tools. Use `/dir` to grant read-only access to one folder for 1 turn by default.
 
-## Shared chat
+## Shared chat, Make handoff, and Resume work
 
-One thread, one recipient per message. Type `@` to choose the next speaker. The last reply stays in view when space allows. Press Enter on a name to switch, or add a message to send a turn.
+One thread, one recipient per message. Type `@` to choose the next speaker. Chat history is **device-local**: **Ctrl+N** or `/clear` clears this device instantly for **0 OCT** without sending a Circle transaction, keeping all Circle jobs, decisions, notes, and wallets intact. Use `/reset-devices` only when you explicitly want to write a paid cross-device reset marker (`chat/session`) to the Circle. You can also toggle memory-only chat mode inside `/clear`.
 
 ```text
 @claude Design a tip jar Circle. Who can withdraw?
 @codex Build that and test both roles.
-@gemini Review the tests and tell me what is missing.
 ```
 
-The selected agent stays active. Each turn can carry an excerpt of the last 20 entries from this device. Other agents see recent replies when you address them. They do not listen in the background. Cloud agents skip `@local` turns. The endpoint configured for `@local` can receive both shared and local turns. Check that endpoint before sending private work.
+**Ctrl+G** (or `/chat`) previews both **what goes now** (recent chat messages + pinned notes) and **what tools can fetch later** (shared notes, handoffs, wallet metadata, agent-readable secrets, and permitted Circle writes), plus local access scope on this Mac.
 
-**Ctrl+G** previews the chat excerpt for the highlighted recipient. **Esc** returns to your draft. Circle notes and handoffs load separately. **Ctrl+N** starts a new chat after confirmation. It writes a reset time to `chat/session` on the Circle. Other devices apply it when they refresh. The transcript stays off the Circle. Saved work, previous Circle records and provider history stay intact.
+### From a good reply to a finished job
 
-### Give the work a finish line
+1. **Make handoff (`/make` or Enter in chat):** Select a single agent reply, edit the request and `Done when:` criteria, and review the recipient, scope, single selected excerpt (other chat turns are never silently appended), pinned notes, and fee estimate. Choose **Save to queue** or **Save and run**. If saving succeeds and agent launch fails, Octra offers to run the saved `#id` without creating a duplicate.
+2. **Track the job (`4 handoffs`):** Follow the same job through **Open -> Claimed -> Agent reported done -> Reviewed by you**. Reply text alone does not prove completion; personal review is recorded on your device and stays separate from wallet transaction signing.
+3. **Resume work (`/resume` or `octra resume`):** Open your Circle on another device (via recovery file `.octra.json` + password) and immediately see your pinned charter, the latest decision from `memory/decisions`, the active or open job, who claimed it, and the evidence so far without syncing full chat or requiring GitHub. Log durable decisions anytime with `/decision`.
 
-Use `/handoffs new` to assign a task, describe the result you expect and link a note. **Save to queue** leaves a job open. **Save and run now** starts the selected agent in chat and requests a claim. Open **4 Handoffs** to see the recorded status, check the agent's notes or continue the job. A chat reply alone does not mark a job done. Check the commit, test result or transaction receipt before accepting the work.
-
-Use `/cron` to save a routine to the Circle. Running it on a schedule requires a separate runner with access to the workspace and agent. Export the instructions for an always-on host. Saving a schedule alone does not start a runner.
-
-Open `/cron` to see a routine's ID, enabled state and last result. Use `octra cron ls` in the shell to find the ID for `octra cron run <id>` or `octra cron export <id>`. A paused routine skips new runs. A successful run means the agent returned successfully. Check the handoff separately for proof of the work. If the status could not be saved, check the output before running the task again.
+Use `/cron` to save encrypted routines to the Circle and inspect honest runner status (**No runner connected**, **Local crontab**, or **Runner status unknown**). Saved schedules never execute by themselves until a runner is connected.
 
 ## Inside the workspace
 
@@ -61,10 +58,14 @@ Open `/cron` to see a routine's ID, enabled state and last result. Use `octra cr
 | `/model` | Choose a provider model or reasoning effort. Octra private onchain models are coming soon |
 | `/model local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
 | `@local`, `@claude`, `@codex`, `@<custom> <prompt>` | Choose who replies or send a message with context |
-| `Ctrl+G` or `/chat` | Preview the exact chat excerpt for the next agent without sending or losing your draft |
-| `Ctrl+N`, `/clear` or `/new` | Confirm a new chat. Other devices apply the reset on refresh |
-| `/handoffs new`, `4 handoffs` | Create, save & run now, claim, checkpoint and complete tasks (`open -> claimed -> done`) |
-| `/cron` | Save routines, review schedules or export runner instructions |
+| `Ctrl+G` or `/chat` | Preview what goes now vs what tools can fetch later, plus local scope |
+| `Ctrl+N`, `/clear` or `/new` | Clear chat on this device instantly (0 OCT) or toggle memory-only chat |
+| `/reset-devices` | Write an explicit paid cross-device reset marker (`chat/session`) to the Circle |
+| `/make`, `4 handoffs` | Turn a selected reply into an encrypted handoff (`Open -> Claimed -> Agent reported done -> Reviewed by you`) |
+| `/resume`, `/decision` | View last decision, active job, claimer, and evidence; append durable decisions to `memory/decisions` |
+| `/dir [path]` | Grant read-only access to one folder for 1 turn by default, or detach back to Circle-only |
+| `/recovery` | Export or verify your versioned recovery file (`.octra.json`) separately from your password |
+| `/cron` | Save routines, check honest runner status, or export VPS / Cloud Routine instructions |
 | `3 agents` -> `n` (`add your own (advanced)`) | Register any custom CLI or OpenAI-compatible harness + copyable self-setup init prompt |
 | `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |
 | Up/down, Enter | Select an item, `+ add wallet` / `+ add your own (advanced)` / `+ new ...`, and open actions |
@@ -106,9 +107,9 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 ## Privacy and approvals
 
-- New Circles deploy as `scoped` (`native_sealed` + `sealed_read`) by default: hidden and owner-only onchain, read via signed `octra_circleViewAuth`. Save all three recovery items (password, Circle ID, and encrypted `V2:` vault) to unlock on another machine (`octra join --circle <id> --vault V2:...`). Pass `--privacy public` on `init` or `deploy` for a multi-member or password-only-join Circle. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
-- A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
-- Launching a cloud agent sends decrypted shared context to the provider. Use `--private` with `octra ctx put` or assign a handoff to `local` for local-only context. Keep credentials out of chat and notes. Enter a value through `/secret` or paste one `NAME=value` pair per line in `/secret env`.
+- Devnet deploys as `Scoped Circle · encrypted contents` (`scoped`) by default; Mainnet deploys as `Public Circle · encrypted contents` (`public`) by default (matching the mainnet WASM deploy rule) and rejects an incompatible explicit `--mainnet --privacy scoped` before funding. Save your recovery file (`.octra.json`) separately from your password and verify restore with `octra recovery verify <file>` before leaving the device. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
+- A Circle stores end-to-end encrypted (AES-256-GCM) memory, decisions, handoffs and vault records. Your address, Circle ID, handle, operation timing, ciphertext sizes and record counts can be visible onchain. Archiving does not erase prior blockchain history.
+- Agents start in **Circle-only mode** by default. `Claude Code` (enforced via `--tools ""` and `--strict-mcp-config`) and `@local` enforce Circle-only today; unsupported CLI adapters block before dispatch unless you explicitly allow local tools or attach a folder with `/dir` (read-only 1 turn default). Replies generated under a `/dir` grant are flagged before forwarding to another cloud provider.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
 - MCP exposes 23 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. The TUI binds its local session daemon to a RAM-only owner token stripped from agent subprocesses so agents cannot approve, reject, or withdraw even via shell commands, and in-chat review modals include one-step reject. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
 - Use `octra lock` to close the local session. The default idle timeout is 30 minutes. Requests live in that session and disappear when it closes. Passive approval checks do not extend the timeout.
@@ -157,12 +158,19 @@ octra cron ls
 octra cron add --template handoff-sweeper --agent codex
 octra cron export
 
-# Octra privacy (public + encrypted balance, stealth scan)
+# Recovery files and cross-device Resume work
+octra recovery export
+octra recovery verify ~/.octra/recovery-mainnet-<circle>.octra.json
+octra join --recovery ~/.octra/recovery-mainnet-<circle>.octra.json
+octra resume
+
+# Octra privacy (public + encrypted balance, stealth scan) & chat resets
 octra encrypt
 octra decrypt
 octra stealth
 octra claim
 octra clear
+octra reset-devices
 
 # Check or connect claude code, codex, kimi, and antigravity subscriptions
 octra subs

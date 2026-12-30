@@ -1,3 +1,11 @@
+export {
+  adapterAccessPolicy,
+  checkDispatchAccess,
+  createIsolatedEmptyCwd,
+  describeAccessScope,
+  isSensitiveRootDir,
+  normalizeFolderGrant
+} from './lib/access.mjs';
 export { AgentCloudClient, CHAT_SESSION_SLOT, isLocalOnlyContext, isLocalOnlyHandoff, LOCAL_ONLY_TAG, splitUtf8ByByteBudget } from './lib/client.mjs';
 export { chatAuthor, chatExcerpt, chatHandle, chatPreview, chatTarget, exampleChat, formatRecentChatBlock, isLocalChatEntry } from './lib/chat.mjs';
 export {
@@ -121,6 +129,7 @@ export {
 } from './lib/octra-privacy.mjs';
 export {
   buildCloudRoutineGuide,
+  checkLocalRunnerStatus,
   createRoutineRecord,
   formatCrontabLine,
   installLocalCrontab,
@@ -131,9 +140,39 @@ export {
   saveRoutines,
   validateCronExpr
 } from './lib/routines.mjs';
+export {
+  buildRecoveryRecord,
+  copySingleFieldToClipboard,
+  defaultRecoveryPath,
+  parseRecoveryFile,
+  readRecoveryFile,
+  RECOVERY_FILE_SCHEMA,
+  RECOVERY_FILE_VERSION,
+  verifyRecoveryRestore,
+  writeRecoveryFile
+} from './lib/recovery.mjs';
+export {
+  extractDoneWhen,
+  jobLifecycleLabel,
+  latestJobEvidence,
+  parseLatestDecision,
+  parseWorkspaceCharter,
+  resumeSummaryFields,
+  summarizeResumeWork
+} from './lib/resume.mjs';
+export {
+  clearSetupState,
+  defaultSetupSteps,
+  estimateSetupFees,
+  loadSetupState,
+  pendingWalletPath,
+  reconcileSetupState,
+  saveSetupState,
+  setupStatePath
+} from './lib/setup-state.mjs';
 export { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from './lib/playbook.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
-export { normalizePrivacyClass, Rpc, Signer } from './lib/rpc.mjs';
+export { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from './lib/rpc.mjs';
 export {
   executeReadOnlyChainCall,
   explorerAddressUrl,

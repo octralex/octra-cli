@@ -286,40 +286,52 @@ test('rollover migrates 52 members, vaults, active contexts, handoffs, and secre
   assert.equal(migratedH.timeline[0].body, 'checkpoint before rollover');
 });
 
-test('custom RPC preserves explicit mainnet label and wizard persists Circle ID before starter writes', async (t) => {
+test('custom RPC preserves explicit mainnet label and wizard confirms deploy safely before persisting Circle ID and starter writes', async (t) => {
   const net = resolveNetwork({ network: 'mainnet', rpcUrl: 'https://rpc.example.invalid' });
   assert.equal(net.id, 'mainnet');
   assert.ok(!net.label.includes('Devnet'));
   assert.equal(net.rpc_url, 'https://rpc.example.invalid');
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-wiz-'));
+  const prevHome = process.env.OCTRA_HOME;
+  process.env.OCTRA_HOME = tmpHome;
   try {
     const cfgPath = path.join(tmpHome, 'config.json');
-    t.mock.method(readline, 'createInterface', () => ({ close() {}, question(_, cb) { cb(''); } }));
+    const answers = ['1', '1', '', '', '1', '1', '1', '2', '2', '1', '2', '3'];
+    let idx = 0;
+    t.mock.method(readline, 'createInterface', () => ({
+      close() {},
+      question(_, cb) { cb(answers[idx++] ?? ''); }
+    }));
     t.mock.method(console, 'log', () => {});
     t.mock.method(Rpc.prototype, 'call', async () => ({ result: { balance_raw: '3000000' } }));
+    let starterAttempts = 0;
     t.mock.method(AgentCloudClient, 'deployNew', async () => ({
       circle_id: CHILD,
+      privacy_class: 'scoped',
+      vault_v2: 'V2:mock-vault',
       client: {
+        circleId: CHILD,
+        network: 'devnet',
+        rpcUrl: 'https://devnet.octrascan.io/rpc',
+        privacyClass: 'scoped',
+        signer: { address: OWNER },
         async putContext({ slot }) {
+          starterAttempts++;
           if (slot === 'memory/decisions') throw new Error('second write boom');
         }
       }
     }));
-    const saved = [];
-    const origWrite = fs.writeFileSync;
-    t.mock.method(fs, 'writeFileSync', (file, data, ...rest) => {
-      if (String(file).endsWith('config.json')) {
-        saved.push(JSON.parse(String(data)));
-        return origWrite(cfgPath, data, ...rest);
-      }
-      if (String(file).endsWith('.wallet.json')) return;
-      return origWrite(file, data, ...rest);
-    });
-    await assert.rejects(runSetupWizard({ presetNetwork: 'devnet' }), /second write boom/);
-    assert.ok(saved.some((c) => c.circle_id === CHILD && c.setup_complete === false));
-    assert.equal(JSON.parse(fs.readFileSync(cfgPath, 'utf8')).circle_id, CHILD);
+    await runSetupWizard({ presetNetwork: 'devnet', forceRepl: true });
+    assert.ok(starterAttempts >= 2);
+    const savedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(savedCfg.circle_id, CHILD);
+    assert.equal(savedCfg.setup_complete, true);
+    const recFiles = fs.readdirSync(tmpHome).filter(f => f.endsWith('.octra.json'));
+    assert.equal(recFiles.length, 1);
   } finally {
+    if (prevHome === undefined) delete process.env.OCTRA_HOME;
+    else process.env.OCTRA_HOME = prevHome;
     fs.rmSync(tmpHome, { recursive: true, force: true });
     assert.ok(typeof loadLocalConfig === 'function');
   }

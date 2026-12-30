@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { normalizeFolderGrant } from '../lib/access.mjs';
 import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
 import { AgentCloudClient, LOCAL_ONLY_TAG } from '../lib/client.mjs';
 import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
@@ -20,13 +21,22 @@ import { getAgentModel, PROVIDER_MODELS, saveAgentModel } from '../lib/models.mj
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { pvacRequirementMessage } from '../lib/octra-privacy.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
-import { buildCloudRoutineGuide, createRoutineRecord, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
-import { normalizePrivacyClass, Rpc, Signer } from '../lib/rpc.mjs';
+import {
+  buildRecoveryRecord,
+  defaultRecoveryPath,
+  readRecoveryFile,
+  verifyRecoveryRestore,
+  writeRecoveryFile
+} from '../lib/recovery.mjs';
+import { resumeSummaryFields, summarizeResumeWork } from '../lib/resume.mjs';
+import { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
+import { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
   clearChatHistory,
   getDefaultSock,
   legacySocketPath,
+  loadHandoffReviews,
   loadLocalConfig,
   pingSession,
   runSessionDaemonFromStdin,
@@ -45,6 +55,7 @@ const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
+  'allow-local-tools',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
   'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'chat', 'yes', 'propose'
 ]);
@@ -204,7 +215,8 @@ async function main() {
       cloudCliPath: __file,
       wasmPath: opts.wasm || DEFAULT_WASM,
       presetNetwork: presetNet,
-      privacyClass: opts.privacy || 'scoped',
+      privacyClass: opts.privacy || '',
+      privacyExplicit: Boolean(opts.privacy),
       forceRepl,
       presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
       spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
@@ -424,8 +436,8 @@ async function main() {
   if (cmd === 'deploy') {
     const wallet = loadWalletOpt(opts);
     if (!wallet) throw new Error('--wallet <file.json> required to deploy (or run "octra init" for guided setup)');
-    const privacyClass = normalizePrivacyClass(opts.privacy || 'scoped');
     const { network, rpcUrl, net } = resolveTarget(opts);
+    const privacyClass = resolvePrivacyForNetwork(opts.privacy || '', network, { explicit: Boolean(opts.privacy) });
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
     const password = await resolvePassword(opts, 'Set new workspace password (12+ chars): ');
@@ -468,6 +480,18 @@ async function main() {
       owner: deployed.owner,
       privacyClass: deployed.privacy_class || privacyClass
     });
+    let recoveryFile = '';
+    if (opts['recovery-out']) {
+      const rec = buildRecoveryRecord({
+        network,
+        circleId: deployed.circle_id,
+        handle: deployed.handle,
+        owner: deployed.owner,
+        privacyClass: deployed.privacy_class || privacyClass,
+        vaultV2: deployed.vault_v2 || ''
+      });
+      recoveryFile = writeRecoveryFile(opts['recovery-out'], rec);
+    }
     if (opts.unlock) {
       await spawnUnlockDaemon(deployed.client, Number(opts.ttl || 1800));
     }
@@ -479,14 +503,54 @@ async function main() {
       rpc_url: rpcUrl,
       owner: deployed.owner,
       handle: deployed.handle,
+      ...(recoveryFile ? { recovery_file: recoveryFile } : {}),
       txs: deployed.txs
     }, true);
     return;
   }
 
   if (cmd === 'join') {
+    if (opts.recovery) {
+      const recovery = readRecoveryFile(opts.recovery);
+      const requestedNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
+      if (requestedNet && requestedNet !== recovery.network) {
+        throw new Error(`recovery file is for ${recovery.network}, not ${requestedNet}`);
+      }
+      const net = resolveNetwork({ network: recovery.network, rpcUrl: opts.rpc || '' });
+      await verifyRpcNetwork(new Rpc(net.rpc_url), net);
+      const password = await resolvePassword(opts, 'Workspace password: ');
+      const verified = await verifyRecoveryRestore({ recovery, password, rpcUrl: net.rpc_url });
+      const client = verified.client;
+      saveWorkspaceConfig({
+        network: net.id,
+        rpc_url: net.rpc_url,
+        circle_id: client.circleId,
+        ...(client.privacyClass ? { privacy_class: client.privacyClass } : (recovery.privacy_class ? { privacy_class: recovery.privacy_class } : {})),
+        ...(recovery.vault_v2 ? { vault_v2: recovery.vault_v2 } : {}),
+        cloud_name: verified.status?.info?.name || '',
+        handle: client.handle || recovery.handle,
+        owner: verified.owner,
+        joined_at: new Date().toISOString(),
+        setup_complete: true
+      });
+      if (opts.unlock !== false) {
+        await spawnUnlockDaemon(client, Number(opts.ttl || 1800));
+      }
+      printOut({
+        ok: true,
+        restored: true,
+        network: net.id,
+        circle_id: client.circleId,
+        rpc_url: net.rpc_url,
+        address: client.signer.address,
+        handle: client.handle,
+        cloud_name: verified.status?.info?.name || '',
+        key_epoch: client.keyEpoch
+      }, true);
+      return;
+    }
     const circleId = opts.circle || pos[1];
-    if (!CIRCLE_RE.test(circleId || '')) throw new Error('valid --circle <oct...> required');
+    if (!CIRCLE_RE.test(circleId || '')) throw new Error('valid --circle <oct...> or --recovery <file.octra.json> required');
     const { network, rpcUrl, net } = resolveTarget(opts);
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const handle = opts.handle || '';
@@ -523,6 +587,63 @@ async function main() {
     return;
   }
 
+  if (cmd === 'recovery') {
+    const sub = pos[1] || 'export';
+    if (sub === 'verify') {
+      const filePath = pos[2] || opts.file || opts.recovery || '';
+      if (!filePath) throw new Error('usage: octra recovery verify <file.octra.json>');
+      const recovery = readRecoveryFile(filePath);
+      const net = resolveNetwork({ network: recovery.network, rpcUrl: opts.rpc || '' });
+      await verifyRpcNetwork(new Rpc(net.rpc_url), net);
+      const password = await resolvePassword(opts, 'Workspace password: ');
+      const verified = await verifyRecoveryRestore({ recovery, password, rpcUrl: net.rpc_url });
+      printOut({
+        ok: true,
+        verified: true,
+        network: verified.network,
+        circle_id: verified.circle_id,
+        owner: verified.owner,
+        handle: verified.handle,
+        privacy_class: verified.privacy_class,
+        key_epoch: verified.key_epoch
+      }, true);
+      return;
+    }
+    if (sub === 'export') {
+      const { cfg, network, rpcUrl, circleId, handle } = resolveTarget(opts);
+      const client = await getUnlockedClient(opts);
+      let vaultV2 = (cfg.circle_id === client.circleId && cfg.vault_v2) ? cfg.vault_v2 : '';
+      if (!vaultV2) {
+        try {
+          const v = await client.rpc.viewJson(client.circleId, 'get_vault', [client.handle || handle || 'owner'], client.signer);
+          if (v?.exists && v.vault) vaultV2 = v.vault;
+        } catch {}
+      }
+      const priv = client.privacyClass || (cfg.circle_id === client.circleId ? cfg.privacy_class || '' : '') || (network === 'mainnet' ? 'public' : 'scoped');
+      const rec = buildRecoveryRecord({
+        network,
+        circleId: client.circleId || circleId,
+        handle: client.handle || handle || 'owner',
+        owner: client.signer.address,
+        privacyClass: priv,
+        vaultV2
+      });
+      const outPath = writeRecoveryFile(opts.out || defaultRecoveryPath(network, rec.circle_id), rec);
+      printOut({
+        ok: true,
+        file: outPath,
+        network: rec.network,
+        circle_id: rec.circle_id,
+        handle: rec.handle,
+        owner: rec.owner,
+        privacy_class: rec.privacy_class,
+        contains_password: false
+      }, true);
+      return;
+    }
+    throw new Error('usage: octra recovery <export [--out <path>] | verify <file.octra.json>>');
+  }
+
   if (cmd === 'unlock') {
     const client = await getUnlockedClient(opts);
     const info = await spawnUnlockDaemon(client, Number(opts.ttl || 1800), activeSocketPath());
@@ -542,7 +663,8 @@ async function main() {
         cloudCliPath: __file,
         wasmPath: opts.wasm || DEFAULT_WASM,
         presetNetwork: presetNet,
-        privacyClass: opts.privacy || 'scoped',
+        privacyClass: opts.privacy || '',
+        privacyExplicit: Boolean(opts.privacy),
         forceRepl,
         presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
         spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
@@ -789,10 +911,60 @@ async function main() {
   }
 
   if (cmd === 'clear') {
+    const { circleId } = resolveTarget(opts);
+    if (circleId) clearChatHistory(circleId);
+    printOut({ ok: true, scope: 'device-local', cost_oct: '0', circle_id: circleId || null, note: 'Local chat cleared (0 OCT). Use "octra reset-devices" to write a cross-device Circle reset marker.' }, true);
+    return;
+  }
+
+  if (cmd === 'reset-devices') {
     const res = await callOp('chat_clear', { agent: opts.agent || 'owner' }, (c) => c.clearChatContext({ agent: opts.agent || 'owner' }));
     const { circleId } = resolveTarget(opts);
     if (circleId) clearChatHistory(circleId);
     printOut(res, true);
+    return;
+  }
+
+  if (cmd === 'resume') {
+    const [ctxRes, hfRes] = await Promise.all([
+      callOp('ctx_list', { page: 1, limit: 50, includeArchived: false }, c => c.listContexts({ page: 1, limit: 50, includeArchived: false })),
+      callOp('handoff_list', { status: 'all', page: 1, limit: 50 }, c => c.listHandoffs({ status: 'all', page: 1, limit: 50 }))
+    ]);
+    const memory = ctxRes?.contexts || [];
+    const handoffs = hfRes?.handoffs || [];
+    const details = new Map();
+    const top = handoffs.find(h => !h.locked && (h.status === 'claimed' || h.status === 'open' || h.status === 'done'));
+    if (top && (top.notes || top.status === 'done')) {
+      try {
+        const full = await callOp('handoff_get', { hid: top.hid, includeNotes: true }, c => c.getHandoff(top.hid, true));
+        if (full) details.set(top.hid, full);
+      } catch {}
+    }
+    const { circleId } = resolveTarget(opts);
+    const reviews = circleId ? loadHandoffReviews(circleId) : {};
+    let approvals = [];
+    if (activeSock) {
+      try { approvals = (await session('wallet_proposals', { status: 'pending' })).proposals || []; } catch {}
+    }
+    const summary = summarizeResumeWork({
+      memory,
+      handoffs,
+      details,
+      approvals,
+      handoffReviews: reviews,
+      customAgents: loadCustomAgents().map(inspectCustomAgent)
+    });
+    if (opts.json || !process.stdout.isTTY) {
+      printOut({
+        charter: summary.charter,
+        last_decision: summary.lastDecision,
+        primary_job: summary.primaryJob ? { ...summary.primaryJob, raw: undefined } : null,
+        open_jobs_count: summary.jobs.length,
+        pending_approvals: summary.pendingApprovals.length
+      }, true);
+      return;
+    }
+    showTable('resume work', resumeSummaryFields(summary));
     return;
   }
 
@@ -819,7 +991,13 @@ async function main() {
     const client = activeSock ? sessionWorkspace() : await getUnlockedClient(opts);
     const { routines, rev } = await loadRoutines(client);
     if (sub === 'ls' || sub === 'list') {
-      printOut({ count: routines.length, routines, templates: ROUTINE_TEMPLATES.map(t => ({ id: t.id, name: t.name, schedule: t.schedule })) }, true);
+      const runnerStatus = checkLocalRunnerStatus(routines);
+      printOut({
+        count: routines.length,
+        runner_status: runnerStatus,
+        routines,
+        templates: ROUTINE_TEMPLATES.map(t => ({ id: t.id, name: t.name, schedule: t.schedule }))
+      }, true);
       return;
     }
     if (sub === 'add') {
@@ -869,11 +1047,12 @@ async function main() {
       const prompt = '[Routine: ' + job.name + '] ' + job.task;
       const custom = loadCustomAgents().find(c => c.id === job.agent && c.type === 'openai');
       let res, warning;
+      const folderGrant = opts.dir ? normalizeFolderGrant({ path: opts.dir, mode: opts['dir-mode'] || 'read', turns: 1, agent: job.agent }) : null;
       try {
         res = job.agent === 'local' || custom
           ? await endpointTurn(custom, { prompt }, activeSock ? null : client)
           : await launchAgent(job.agent, { client: activeSock ? null : client, sessionSock: activeSock ? activeSocketPath() : null,
-              prompt, printMode: true, cloudCliPath: __file });
+              prompt, printMode: true, folderGrant, allowUnrestricted: Boolean(opts['allow-local-tools']), cloudCliPath: __file });
       } finally {
         try {
           await recordRoutineResult(client, job, res && !res.code ? 'ok' : 'error', client.handle || 'owner');
@@ -1535,6 +1714,7 @@ async function main() {
     }
     if (!AGENT_IDS.includes(agentId) && !customHit) throw new Error('usage: octra run <local|claude|codex|kimi|antigravity|custom-id> [options]');
     const client = activeSock ? null : await getUnlockedClient(opts);
+    const folderGrant = opts.dir ? normalizeFolderGrant({ path: opts.dir, mode: opts['dir-mode'] || 'read', turns: 1, agent: agentId }) : null;
     const res = await launchAgent(agentId, {
       client,
       sessionSock: activeSock ? activeSocketPath() : null,
@@ -1544,6 +1724,8 @@ async function main() {
       printMode: Boolean(opts.print),
       claim: Boolean(opts.claim),
       cwd: opts.cwd || process.cwd(),
+      folderGrant,
+      allowUnrestricted: Boolean(opts['allow-local-tools']),
       cloudCliPath: __file
     });
     if (opts.print) {

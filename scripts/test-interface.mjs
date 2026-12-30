@@ -177,7 +177,7 @@ test('zero-setup preview and help are plain when piped and never migrate or open
     const res = spawnSync(process.execPath, [cli, ...args], { env: { HOME: empty, TERM: 'dumb', PATH: '' }, encoding: 'utf8', timeout: 5000 });
     assert.equal(res.status, 0, res.stderr);
     assert.doesNotMatch(res.stdout, /[\x00\x1b]|no-contact/);
-    if (args.includes('--chat')) assert.match(res.stdout, /shared chat.*4 messages.*@codex/);
+    if (args.includes('--chat')) assert.match(res.stdout, /shared chat.*4 messages.*@claude/);
     if (args.includes('wallet')) assert.match(res.stdout, /wallet balance/);
     if (args[0].includes('demo')) assert.match(res.stdout, /preview/);
   }
@@ -280,6 +280,7 @@ test('passive views leave expiry alone, a replacement session refuses a stale se
 test('an agent prompt does not block review and a local stop uses the prompt signal', async () => {
   const app = demoWorkspace();
   app.demo = false;
+  app.unrestrictedAgents.add('codex');
   const log = [];
   const actions = createActions(app, {
     client: {}, feed: (...items) => log.push(items), open() {}, draw() {}, notify() {},
@@ -458,7 +459,10 @@ test('multiline editing wraps wide characters and follows the cursor inside the 
 test('expired handoffs return to open work while active and completed claims stay out', () => {
   const app = demoWorkspace();
   app.approvals = [];
-  app.handoffs.shift();
+  app.handoffs = [
+    { hid: 11, from_agent: 'owner', to_agent: 'agy', title: 'Update the quickstart', priority: 'normal', status: 'claimed', summary: 'Active claim' },
+    { hid: 10, from_agent: 'owner', to_agent: 'claude', title: 'Draft release notes', priority: 'normal', status: 'done' }
+  ];
   assert.equal(nextAction(app).create, true);
   app.handoffs[0].lease_expired = true;
   assert.equal(nextAction(app).item.hid, 11);
@@ -622,7 +626,7 @@ test('the header keeps critical state and exposes additional context at wider si
   assert.match(output(79), /\/send.*\/receive/);
   assert.match(output(79), /wallets.*latest/);
   assert.match(output(79), /1 request to review/);
-  assert.match(output(245), /38\.24 OCT.*codex/);
+  assert.match(output(245), /38\.24 OCT.*claude code/);
   app.demo = false;
   app.activeAgent = 'onchain';
   app.session = { ttl_remaining_sec: 950 };
@@ -817,6 +821,7 @@ test('tagging an agent makes it the sticky recipient until switched and shows it
   const app = demoWorkspace();
   app.demo = false;
   app.activeAgent = 'codex';
+  app.unrestrictedAgents.add('agy');
   const calls = [];
   const notices = [];
   const actions = createActions(app, {
@@ -1054,6 +1059,7 @@ test('agent cycling, unstuck history, plain send routing, guided /send, and /rec
   await assert.rejects(actions.submit('/send ' + octTarget + ' 0'), /positive decimal/);
 
   app.activeAgent = 'codex';
+  app.unrestrictedAgents.add('codex');
   await actions.submit('send 0.1 oct to alice');
   await delay(10);
   assert.deepEqual(launched, [['codex', 'send 0.1 oct to alice']]);
@@ -1355,9 +1361,13 @@ test('v0.5.0 slash commands are alphabetical with zero agents, agents stay fixed
   await assert.rejects(actions.submit('/codex hi'), /@codex/);
   await assert.rejects(actions.submit('/onchain hi'), /@onchain/);
 
-  await actions.submit('/clear');
-  assert.ok(clearedCircle);
+  await actions.submit('/new');
+  assert.equal(clearedCircle, false);
   assert.equal(clearFeedCalls, 1);
+
+  await actions.submit('/reset-devices');
+  assert.ok(clearedCircle);
+  assert.equal(clearFeedCalls, 2);
 
   await actions.submit('/claim');
   assert.match(confirmOpts.title, /stealth outputs \/ claim/);
@@ -1410,7 +1420,7 @@ test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient
   app.demo = false;
   app.feed = [...exampleChat(), { kind: 'you / local', text: 'local question' }, { kind: 'local sample', text: 'local answer' }];
   const cloud = chatPreview(app);
-  assert.equal(cloud.title, '@codex / chat context');
+  assert.equal(cloud.title, '@claude / chat context');
   assert.match(cloud.description, /Skipping 2 local messages/);
   assert.deepEqual(cloud.messages, exampleChat());
   app.input = field('@gemini test that');
@@ -1442,20 +1452,25 @@ test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient
   demo.feed = exampleChat();
   demo.input = field('keep this draft');
   const log = [];
+  let clearCount = 0;
   const a = createActions(demo, {
-    client: {}, notify(msg) { log.push(msg); }, previewChat() { log.push('preview'); },
-    confirm(title) { log.push(title); return false; }, clearFeed() { assert.fail('unexpected clear'); }
+    client: {}, notify(msg) { log.push(msg); }, previewChat() { log.push('preview'); }, open() {},
+    confirm(title) { log.push(title); return false; }, clearFeed() { clearCount++; demo.feed = []; }
   });
   await a.submit('/chat');
-  await a.submit('/new');
-  assert.deepEqual(log, ['preview', 'new chat']);
+  assert.deepEqual(log, ['preview']);
   demo.runs.set('codex', new AbortController());
   for (const cmd of ['/clear', '/new']) {
     await a.submit(cmd);
     assert.match(log.at(-1), /wait for it to finish/);
   }
+  assert.equal(clearCount, 0);
   assert.deepEqual(demo.feed, exampleChat());
   assert.equal(demo.input.text, 'keep this draft');
+  demo.runs.clear();
+  await a.submit('/new');
+  assert.equal(clearCount, 1);
+  assert.deepEqual(demo.feed, []);
 
   const viewApp = demoWorkspace();
   viewApp.feed = exampleChat();
@@ -1484,7 +1499,7 @@ test('shared chat applies a remote reset once and excludes replies from the old 
   const { loadChatHistory } = await import('../lib/session.mjs');
   const app = demoWorkspace();
   app.demo = false;
-  app.activeAgent = 'codex';
+  app.activeAgent = 'claude';
   const circleId = 'oct' + 'R'.repeat(44);
   const body = JSON.stringify({ session_epoch: 2, cleared_at: '2025-01-02T00:00:00Z' });
   let finish;
@@ -1521,20 +1536,23 @@ test('shared chat applies a remote reset once and excludes replies from the old 
   assert.equal(app.runs.size, 0);
 });
 
-test('a reset without Circle confirmation preserves the local conversation', async () => {
+test('an unconfirmed cross-device reset clears local chat and records receipt for reconciliation', async () => {
   const app = demoWorkspace();
   app.demo = false;
   app.feed = exampleChat();
   app.history = ['draft one'];
+  let clearCount = 0;
+  const notices = [];
   const actions = createActions(app, {
-    client: { async clearChatContext() { return { ok: false }; } },
-    confirm: async () => true, busy() {}, notify() {},
-    clearFeed() { assert.fail('unexpected clear'); }
+    client: { async clearChatContext() { return { ok: false, tx_hash: 'deadbeef11223344' }; } },
+    confirm: async () => true, busy() {}, open() {}, notify(msg) { notices.push(msg); },
+    clearFeed() { clearCount++; app.feed = []; app.history = []; }
   });
-  await actions.submit('/new');
-  assert.deepEqual(app.feed, exampleChat());
-  assert.deepEqual(app.history, ['draft one']);
+  await actions.submit('/reset-devices');
+  assert.equal(clearCount, 1);
+  assert.equal(app.pendingResetTx, 'deadbeef11223344');
   assert.equal(app.chatSession, null);
+  assert.match(notices.at(-1), /check receipt/i);
 });
 
 test('run now sends the selected handoff and its claim to local and custom endpoints', async () => {

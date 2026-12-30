@@ -2,7 +2,7 @@
 import { createInterface } from 'node:readline';
 import { circleRemote, fetchGit, gitWorkspace, pushGit } from '../lib/git-checkout.mjs';
 import { pingSession, sessionCall } from '../lib/session.mjs';
-import { clean } from '../lib/terminal.mjs';
+import { clean, withSaveProgress } from '../lib/terminal.mjs';
 
 const main = 'refs/heads/main';
 const write = s => process.stdout.write(s + '\n');
@@ -11,7 +11,8 @@ async function serve() {
   if (process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT) throw new Error('use a personal terminal for Circle Git');
   const session = await pingSession();
   if (!session?.unlocked) throw new Error('unlock this Circle with octra unlock --no-shell');
-  const run = req => sessionCall('workspace_record', { ...req, session_id: session.session_id });
+  const run = req => withSaveProgress(report => sessionCall('workspace_record',
+    { ...req, session_id: session.session_id }, undefined, undefined, report), Boolean(req.options?.confirm));
   const repo = gitWorkspace(process.cwd(), process.env.GIT_DIR);
   let state, dryRun = false;
   const batch = [];

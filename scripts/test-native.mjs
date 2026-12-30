@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const hasGit = spawnSync('git', ['--version']).status === 0;
 const gitTest = hasGit ? test : test.skip;
@@ -22,6 +23,7 @@ const { parseHandoffMarkdown } = await local('handoff-markdown');
 const { circleCapacity } = await local('circle-storage');
 const { checkoutNote, createCheckout, gitWorkspace, refreshCheckout, syncCheckout, fetchGit } = await local('git-checkout');
 const { workspaceOperation } = await local('workspace-ops');
+const { gitReviewCode, gitHead } = await local('git-store');
 const { startSessionServer, sessionCall } = await local('session');
 const { saveEntry, searchRecords, shareNote } = await local('work-journal');
 const { checkoutFiles } = await local('checkout-files');
@@ -454,8 +456,15 @@ gitTest('CLI + unmodified git clone, fetch, push and pull against a disposable C
   const a=path.join(home,'office'),b=path.join(home,'laptop');
   const local=await cli(['checkout',a]);
   assert.equal(local.files,2);
-  const preview=await cli(['push'],a);
   const count=writes.length;
+  const preview=await cli(['push'],a);
+  assert.equal(preview.estimated_oct,null);
+  assert.match((await shell(['push'],a)).stdout,/quote unavailable/);
+  c.rpc.resolveFee=async ()=>'10000';
+  assert.equal((await cli(['push'],a)).estimated_oct,String(preview.max_writes / 100));
+  const cost=(await shell(['push'],a)).stdout.replace(/\s+/g,' ');
+  assert.match(cost,/Fees can change/);
+  assert.match(cost,/1 commit · 2 Markdown files/);
   await git(['push','--dry-run','origin','main'],a);
   await assert.rejects(git(['push','origin','main'],a),/octra push/);
   assert.equal(writes.length,count);
@@ -600,8 +609,10 @@ gitTest('a reviewed Git edit becomes shared memory only through explicit share',
  fs.symlinkSync(dir,linkDir);
  assert.equal(checkoutNote('memory/charter.md',linkDir).slot,'memory/charter');
  assert.equal(checkoutNote(path.join(linkDir,'memory/charter.md'),linkDir).slot,'memory/charter');
+ assert.equal(checkoutNote(path.join(linkDir,'memory/charter.md'),fs.realpathSync(linkDir)).slot,'memory/charter');
  fs.symlinkSync(path.join(dir,'memory/charter.md'),path.join(dir,'memory/alias.md'));
  assert.throws(()=>checkoutNote('memory/alias.md',linkDir),/ordinary folders and Markdown files/);
+ assert.throws(()=>checkoutNote(path.join(linkDir,'memory/alias.md'),dir),/ordinary folders and Markdown files/);
 });
 test('ambiguous job receipt is reconciled without retrying creation or assigning twice',async t=>{
   const {writes}=installHost(t);
@@ -735,4 +746,152 @@ test('an older recovery record and a password-free session both follow the verif
  const session=AgentCloudClient.fromSessionState(fromRoot.exportSessionState());
  assert.equal(session.password,null);
  assert.equal(await readHandoffMarkdown(session,receipt.sha256),text);
+});
+
+
+async function pausedSave(t) {
+  const {writes}=installHost(t);
+  const {client}=await fresh('public');
+  const original=client.signer.circleCall.bind(client.signer);
+  client.signer.circleCall=async (...args)=>{
+    await delay(50);
+    return original(...args);
+  };
+  const sockPath=process.env.OCTRA_SOCK;
+  const server=await startSessionServer(client,{sockPath,ttlSec:120});
+  t.after(()=>server.close());
+  const tip='a'.repeat(40);
+  const data=Buffer.concat([Buffer.from('PACK'),Buffer.alloc(170000,71)]).toString('base64');
+  const params={action:'git-put',options:{
+    address:client.circleId,before:'',tip,data,confirm:gitReviewCode(client.circleId,'',tip)
+  }};
+  writes.length=0;
+  return {client,params,tip,writes,sockPath};
+}
+
+test('Timed session and serial Circle save use the same terminal result',async t=>{
+  const {client,params,tip,writes,sockPath}=await pausedSave(t);
+  const events=[];
+  const result=await sessionCall('workspace_record',params,sockPath,280,p=>events.push(p)).catch(e=>({error:e.message}));
+  const atReturn=writes.length;
+  for(let i=0;i<120 && writes.length<9;i++) await delay(20);
+  const state=await gitHead(client);
+  assert.equal(state.tip,tip);
+  assert.equal(result.tip,tip);
+  assert.equal(atReturn,9);
+  assert.equal(result.writes,9);
+  assert.equal(events.length,9);
+});
+
+test('Two CLI saves cannot race in one personal session, and a lost viewer can reconcile',async t=>{
+  const {client,params,tip,writes,sockPath}=await pausedSave(t);
+  let unblock, started;
+  const gate = new Promise(r=>unblock=r);
+  const reached = new Promise(r=>started=r);
+  const original=client.signer.circleCall;
+  client.signer.circleCall=async (...args)=>{
+    started();
+    await gate;
+    return original(...args);
+  };
+  const failed=assert.rejects(sessionCall('workspace_record',params,sockPath,120),/may still finish.*octra push without --save/);
+  try {
+    await Promise.race([reached,failed]);
+    await failed;
+    await assert.rejects(sessionCall('workspace_record',params,sockPath,1000),/still running/);
+    assert.equal(writes.length,0);
+    assert.ok((await sessionCall('ping',{},sockPath,1000)).unlocked);
+  } finally {unblock();}
+  for(let i=0;i<150 && writes.length<9;i++) await delay(20);
+  assert.equal((await gitHead(client)).tip,tip);
+  assert.equal(writes.length,9);
+  const reconciled=await sessionCall('workspace_record',params,sockPath,1000);
+  assert.equal(reconciled.writes,0);
+  assert.equal(writes.length,9);
+});
+
+test('A legacy caller receives one final message, no progress packets',async t=>{
+  const {createConnection}=await import('node:net');
+  const {params,sockPath,tip}=await pausedSave(t);
+  const reply=await new Promise((resolve,reject)=>{
+    const sock=createConnection(sockPath);
+    const timer=setTimeout(()=>{sock.destroy();reject(new Error('timeout'));},4000);
+    sock.on('error',reject);
+    sock.on('connect',()=>sock.write(JSON.stringify({id:17,op:'workspace_record',params})+'\n'));
+    let data='';
+    sock.setEncoding('utf8');
+    sock.on('data',line=>{
+      data+=line;
+      if(data.includes('\n')){clearTimeout(timer);sock.end();resolve(JSON.parse(data.trim()));}
+    });
+  });
+  assert.equal(reply.id,17);
+  assert.equal(reply.ok,true);
+  assert.equal(reply.result.tip,tip);
+});
+
+test('Request progress excludes Markdown and survives observer failures',async t=>{
+  const {client,writes,sockPath}=await pausedSave(t);
+  const source='---\ntype: handoff\nfrom: codex\nto: gemini\nstatus: ready\ntopic: Synthetic\n---\n# Example\n\n## Ask\n\nRead this. \n\n## Done when\n\nIt works.\n\n'+'s'.repeat(150000);
+  const plan=previewHandoff(source,{});
+  const params={action:'handoff-import',source,options:{confirm:plan.confirm}};
+  const events=[];
+  const saved=await sessionCall('workspace_record',params,sockPath,280,p=>{
+    events.push(p);
+    if(p.confirmed===1) throw new Error('renderer disconnected');
+  });
+  assert.equal(events.length,saved.writes);
+  assert.deepEqual(events.map(p=>p.confirmed),Array.from({length:events.length},(_,i)=>i+1));
+  assert.equal(events.at(-1).stage,'handoff');
+  assert.ok(events.every(p=>Object.keys(p).sort().join(',')==='confirmed,part,stage,total'));
+  assert.equal((await client.getHandoff(saved.hid,false,true)).to_agent,plan.recipient);
+  const previous=writes.length;
+  assert.equal((await sessionCall('workspace_record',params,sockPath,1000)).writes,0);
+  assert.equal(writes.length,previous);
+});
+
+test('Interactive progress fits a narrow window and leaves machine output alone',async()=>{
+  const { withSaveProgress }=await local('terminal');
+  const buffer=[];
+  const fake={isTTY:true,columns:26,write:s=>buffer.push(s)};
+  const invoke=enabled=>withSaveProgress(cb=>{
+    cb?.({confirmed:7,stage:'chunk',part:7,total:8});return 123;
+  },enabled,fake);
+  assert.equal(await invoke(false),123);
+  assert.equal(buffer.length,0);
+  assert.equal(await invoke(true),123);
+  if(process.env.TERM==='dumb'){assert.equal(buffer.length,0);return;}
+  assert.match(buffer.join(''),/7 confirmed/);
+  assert.ok(buffer.every(s=>s.replaceAll('\r','').length<fake.columns));
+  assert.equal(buffer.at(-1).trim(),'');
+  fake.isTTY=false;
+  const n=buffer.length;
+  assert.equal(await invoke(true),123);
+  assert.equal(n,buffer.length);
+});
+
+test('Git cost is a read-only estimate from current Circle usage and fee settings',async t=>{
+  const {writes}=installHost(t);
+  const {client}=await fresh('public');
+  const count=writes.length;
+  const original=client.rpc.call.bind(client.rpc);
+  let seen=0;
+  client.rpc.call=async (op,args)=>{
+    if(op==='octra_runtimeVersion')return {result:{tx_signing:{mode:'opening'}}};
+    if(op==='octra_recommendedFee'){
+      assert.deepEqual(args,['circle_call']);
+      seen++;
+      return {result:{recommended:'15000',minimum:'5000',limit:'30000',work_per_raw:'1000'}};
+    }
+    return original(op,args);
+  };
+  const req={action:'git-estimate',max_writes:9};
+  const q=await workspaceOperation(client,req);
+  assert.equal(q.estimated_oct,'0.135');
+  assert.equal(seen,1);
+  assert.equal(writes.length,count);
+  await assert.rejects(workspaceOperation(client,{...req,max_writes:0}),/invalid Git/);
+  client.rpc.call=async()=>{throw Error('unavailable');};
+  await assert.rejects(workspaceOperation(client,req),/unavailable/);
+  assert.equal(writes.length,count);
 });

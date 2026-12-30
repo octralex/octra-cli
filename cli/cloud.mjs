@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { agentRows, outputFor, printReview, showHelp, showTable } from '../lib/cli-output.mjs';
-import { clean } from '../lib/terminal.mjs';
+import { clean, withSaveProgress } from '../lib/terminal.mjs';
 import { parseEnvValues } from '../lib/workspace.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -771,12 +771,12 @@ async function main() {
   }
   const isAgentSubprocess = Boolean(process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT);
   const envOwnerToken = process.env.OCTRA_OWNER_TOKEN || '';
-  const session = (op, params = {}) => sessionCall(op, {
+  const session = (op, params = {}, onProgress) => sessionCall(op, {
     ...params,
     session_id: activeSock?.session_id,
     ...(isAgentSubprocess && !params.callerScope ? { callerScope: 'cloud' } : {}),
     ...(envOwnerToken && !params.owner_token ? { owner_token: envOwnerToken } : {})
-  });
+  }, undefined, undefined, onProgress);
   const queued = async id => {
     const list = await session('wallet_proposals', { status: 'pending' });
     const p = list.proposals.find(p => p.id === id);
@@ -800,7 +800,9 @@ async function main() {
   const runWorkspace = async req => {
     if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal Octra session');
     if (req.options?.expandOnce && activeSock) throw new Error('lock the current session before authorizing a paid expansion');
-    return callOp('workspace_record', req, c => workspaceOperation(c, req));
+    if (!activeSock) direct ||= await getUnlockedClient(clientOpts);
+    return withSaveProgress(report => activeSock ? session('workspace_record', req, report)
+      : workspaceOperation(direct, req, report), Boolean(req.options?.confirm) && !opts.json);
   };
   if (await runRecordCommand(pos, opts, runWorkspace, prepared)) return;
 

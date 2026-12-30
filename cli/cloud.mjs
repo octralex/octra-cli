@@ -34,6 +34,7 @@ import { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from '..
 import {
   activeSocketPath,
   clearChatHistory,
+  syncChatReset,
   getDefaultSock,
   legacySocketPath,
   loadHandoffReviews,
@@ -918,30 +919,32 @@ async function main() {
   }
 
   if (cmd === 'reset-devices') {
-    const res = await callOp('chat_clear', { agent: opts.agent || 'owner' }, (c) => c.clearChatContext({ agent: opts.agent || 'owner' }));
-    const { circleId } = resolveTarget(opts);
-    if (circleId) clearChatHistory(circleId);
+    const res = await callOp('chat_clear', { agent: opts.agent || 'owner' }, (c) => syncChatReset(c, { agent: opts.agent || 'owner' }));
+    const circleId = activeSock?.circle_id || resolveTarget(opts).circleId;
+    if (circleId && !res?.checked) clearChatHistory(circleId);
     printOut(res, true);
     return;
   }
 
   if (cmd === 'resume') {
-    const [ctxRes, hfRes] = await Promise.all([
-      callOp('ctx_list', { page: 1, limit: 50, includeArchived: false }, c => c.listContexts({ page: 1, limit: 50, includeArchived: false })),
-      callOp('handoff_list', { status: 'all', page: 1, limit: 50 }, c => c.listHandoffs({ status: 'all', page: 1, limit: 50 }))
+    const readNote = slot => callOp('ctx_get', { slot }, c => c.getContext(slot));
+    const query = { status: 'all', page: 1, limit: Number.MAX_SAFE_INTEGER };
+    const [charter, decisions, hfRes] = await Promise.all([
+      readNote('memory/charter'), readNote('memory/decisions'),
+      callOp('handoff_list', query, c => c.listHandoffs(query))
     ]);
-    const memory = ctxRes?.contexts || [];
+    const memory = [charter, decisions].filter(Boolean);
     const handoffs = hfRes?.handoffs || [];
     const details = new Map();
-    const top = handoffs.find(h => !h.locked && (h.status === 'claimed' || h.status === 'open' || h.status === 'done'));
+    const circleId = activeSock?.circle_id || resolveTarget(opts).circleId;
+    const reviews = circleId ? loadHandoffReviews(circleId) : {};
+    const top = summarizeResumeWork({ handoffs, handoffReviews: reviews }).primaryJob?.raw;
     if (top && (top.notes || top.status === 'done')) {
       try {
         const full = await callOp('handoff_get', { hid: top.hid, includeNotes: true }, c => c.getHandoff(top.hid, true));
         if (full) details.set(top.hid, full);
       } catch {}
     }
-    const { circleId } = resolveTarget(opts);
-    const reviews = circleId ? loadHandoffReviews(circleId) : {};
     let approvals = [];
     if (activeSock) {
       try { approvals = (await session('wallet_proposals', { status: 'pending' })).proposals || []; } catch {}

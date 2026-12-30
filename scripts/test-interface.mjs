@@ -1544,7 +1544,7 @@ test('an unconfirmed cross-device reset clears local chat and records receipt fo
   let clearCount = 0;
   const notices = [];
   const actions = createActions(app, {
-    client: { async clearChatContext() { return { ok: false, tx_hash: 'deadbeef11223344' }; } },
+    client: { circleId: 'oct' + 'N'.repeat(44), async clearChatContext() { return { ok: false, tx_hash: 'deadbeef11223344' }; } },
     confirm: async () => true, busy() {}, open() {}, notify(msg) { notices.push(msg); },
     clearFeed() { clearCount++; app.feed = []; app.history = []; }
   });

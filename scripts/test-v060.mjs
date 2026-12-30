@@ -433,7 +433,8 @@ test('Make handoff uses single selected excerpt, defaults review to Back, avoids
     const fields = resumeSummaryFields(resume);
     assert.ok(fields.some(([k, v]) => k === 'last decision' && v.includes('Ship Resume work in 0.6.0')));
     assert.ok(fields.some(([k, v]) => k === 'claimed by' && v === 'codex'));
-    assert.ok(launchCount >= 0);
+    assert.equal(launchCount, 1);
+    assert.ok(pickCalls.some(p => p.title.includes('#50') && p.options.some(o => o.value === 'open')));
   } finally {
     if (prevHome === undefined) delete process.env.OCTRA_HOME;
     else process.env.OCTRA_HOME = prevHome;
@@ -566,4 +567,3 @@ test('claude adapter enforces --tools "" in empty isolated cwd for Circle-only a
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
-

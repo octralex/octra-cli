@@ -588,6 +588,30 @@ test('the painter fills blank cells, resets inline selections and retains increm
   assert.doesNotMatch(bytes, /\x1b\[2;1H/);
 });
 
+test('multiline selection on xterm excludes background fill and preserves message indentation', () => {
+  for (const OCTRA_THEME of ['blue', 'light']) {
+    const env = { TERM: 'xterm-256color', OCTRA_THEME };
+    const t = theme(env, true, true);
+    let bytes = '';
+    const paint = createPainter({ write(data) { bytes += data; } }, t);
+    const rows = [t.focus('user') + '  first', '', '  second'];
+    paint(rows, 80, 3);
+    assert.ok(bytes.includes('user' + t.surface + '  first\x1b[K'));
+    assert.ok(bytes.includes('\x1b[2;1H' + t.surface + '\x1b[K'));
+    assert.ok(bytes.includes(t.surface + '  second\x1b[K'));
+    assert.doesNotMatch(bytes, / +\x1b\[K/);
+    bytes = '';
+    paint(['', '', rows[2]], 80, 3);
+    assert.ok(bytes.includes('\x1b[1;1H' + t.surface + '\x1b[K'));
+    assert.doesNotMatch(bytes, /\x1b\[2;1H/);
+    for (const override of [{ TERM: 'screen-256color' }, { TERM: 'tmux' }, { TMUX: 'active' }, { STY: 'active' }]) {
+      bytes = '';
+      createPainter({ write(data) { bytes += data; } }, theme({ ...env, ...override }, true, true))(['a'], 80, 1);
+      assert.ok(bytes.includes('a' + ' '.repeat(79)));
+    }
+  }
+});
+
 test('setup choices and the masked unlock field fit at every tested size and palette', () => {
   for (const env of modes) {
     const t = theme(env, true, true);

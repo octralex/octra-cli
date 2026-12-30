@@ -1229,3 +1229,58 @@ test('row 6: two active writers sharing one local state dir serialize via exclus
     fs.rmSync(sharedHome, { recursive: true, force: true });
   }
 });
+
+test('a read-only Home poll cannot replace the first outbox after its writer exits', async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-chat-owner-'));
+  const client = {
+    circleId: generateWallet().address,
+    signer: { address: generateWallet().address },
+    slotKey: generateEpochBundle().slotKey,
+    getContext: async () => null
+  };
+  const sessions = [];
+  function open() {
+    const engine = createChatSyncEngine({ client, network: 'devnet', stateDir, quietMs: 60000 });
+    sessions.push(engine);
+    return engine;
+  }
+  try {
+    const primary = open();
+    primary.setMode('sync', { maxBudgetOu: 20000 });
+    await primary.pull();
+    const reader = open();
+    await reader.pull();
+    assert.equal(reader.getStatus().writer_locked, true);
+    const sent = primary.captureMessage({ to: 'codex', text: 'queued in the first terminal' });
+    assert.equal(sent.queued, true);
+    primary.stop();
+    await reader.pull();
+    assert.equal(reader.getStatus().writer_locked, true, 'a poll cannot silently take over');
+    reader.resume();
+    assert.deepEqual(reader.getVisibleFeedEntries().map(m => m.id), [sent.id]);
+    reader.stop();
+    const restored = open();
+    assert.equal(restored.getStatus().writer_locked, false);
+    assert.deepEqual(restored.getVisibleFeedEntries().map(m => m.id), [sent.id]);
+  } finally {
+    for (const session of sessions) session.stop();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('compact Home keeps the sync state visible with a long recipient name', () => {
+  const t = theme({ TERM: 'xterm-256color', NO_COLOR: '1' }, true, true);
+  const app = demoWorkspace();
+  app.activeAgent = 'agy';
+  app.feed = [{ kind: 'codex', text: 'ready for review' }];
+  for (const [w, h] of [[50, 16], [64, 18], [80, 24], [121, 32]]) {
+    for (const overview of [true, false]) {
+      app.showOverview = overview;
+      for (const badge of ['queued · 2', 'paused', 'syncing', 'synced']) {
+        app.chatSyncStatus = { mode: 'sync', badge };
+        const text = frame(app, t, w, h).map(plain).join('\n');
+        assert.ok(text.includes(badge.split(' ')[0]), `missing ${badge} at ${w}x${h}`);
+      }
+    }
+  }
+});

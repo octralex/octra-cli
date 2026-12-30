@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { agentRows, outputFor, printReview, showHelp, showTable } from '../lib/cli-output.mjs';
 import { clean } from '../lib/terminal.mjs';
@@ -11,14 +12,19 @@ import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launc
 import { AgentCloudClient, LOCAL_ONLY_TAG } from '../lib/client.mjs';
 import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
+import { buildCustomAgentInitPrompt, inspectCustomAgent, loadCustomAgents, removeCustomAgent, saveCustomAgent } from '../lib/custom-agents.mjs';
 import { executeIntent, findWallet, signatureReview, tryParseIntent } from '../lib/intents.mjs';
 import { localTaskOptions, parseLocalModelConfig, probeLocalRuntimes, runLocalModelTurn, validateLocalModelConfig } from '../lib/local-model.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
+import { getAgentModel, PROVIDER_MODELS, saveAgentModel } from '../lib/models.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
+import { pvacRequirementMessage } from '../lib/octra-privacy.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
+import { buildCloudRoutineGuide, createRoutineRecord, installLocalCrontab, loadRoutines, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
 import { normalizePrivacyClass, Rpc, Signer } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
+  clearChatHistory,
   getDefaultSock,
   legacySocketPath,
   loadLocalConfig,
@@ -130,7 +136,7 @@ async function getUnlockedClient(opts) {
   return AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle });
 }
 
-async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSock()) {
+async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSock(), ownerToken = '') {
   const existing = await pingSession(sockPath);
   if (existing) {
     try { await sessionCall('lock', {}, sockPath, 3000); } catch {}
@@ -143,6 +149,7 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSoc
   const payload = JSON.stringify({
     sockPath,
     ttlSec: Number(ttlSec || 1800),
+    ownerToken: String(ownerToken || ''),
     session: client.exportSessionState()
   });
   child.stdin.end(payload);
@@ -192,6 +199,7 @@ async function main() {
   if (cmd === 'init' || cmd === 'setup') {
     const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
     const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
+    const ownerToken = (!opts['no-shell'] && process.stdin.isTTY) ? crypto.randomBytes(24).toString('hex') : '';
     const client = await runSetupWizard({
       cloudCliPath: __file,
       wasmPath: opts.wasm || DEFAULT_WASM,
@@ -199,7 +207,7 @@ async function main() {
       privacyClass: opts.privacy || 'scoped',
       forceRepl,
       presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
-      spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
+      spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
       version: v
     });
     if (!client) return startInteractiveShell({ demo: true, forceRepl, version: v });
@@ -210,6 +218,7 @@ async function main() {
         privacyClass: client.privacyClass || cfgNow.privacy_class || '',
         computeModel: parseComputeModelConfig(cfgNow.compute_model),
         localModel: parseLocalModelConfig(cfgNow.local_model),
+        ownerToken,
         forceRepl
       });
     }
@@ -288,14 +297,72 @@ async function main() {
     }
     throw new Error('usage: octra local <detect|show|set|clear> [--url http://127.0.0.1:11434/v1] [--model <name>] [--token-secret <secret>]');
   }
+  if (cmd === 'agent') {
+    const sub = pos[1] || 'ls';
+    if (sub === 'ls' || sub === 'list') {
+      const custom = loadCustomAgents().map(inspectCustomAgent);
+      printOut({ agents: custom, count: custom.length }, true);
+      return;
+    }
+    if (sub === 'init') {
+      const text = buildCustomAgentInitPrompt({ cliPath: __file });
+      if (opts.json) printOut({ prompt: text }, true);
+      else console.log(text);
+      return;
+    }
+    if (sub === 'add') {
+      const id = pos[2] || opts.id || '';
+      const type = opts.type || (opts.url ? 'openai' : 'cli');
+      const manifest = {
+        id,
+        name: opts.name || id,
+        type,
+        command: opts.command || opts.cmd || '',
+        url: opts.url || '',
+        args: opts.args ? String(opts.args).split(/\s+/).filter(Boolean) : ['-p', '{{prompt}}'],
+        model_flag: opts['model-flag'] || '',
+        default_model: opts.model || '',
+        context_window: opts['context-window'] ? Number(opts['context-window']) : 128000
+      };
+      const saved = saveCustomAgent(manifest);
+      printOut({ ok: true, ...saved }, true);
+      return;
+    }
+    if (sub === 'rm' || sub === 'remove') {
+      const id = pos[2] || opts.id || '';
+      if (!id) throw new Error('usage: octra agent rm <id>');
+      const removed = removeCustomAgent(id);
+      printOut({ ok: removed, id, removed }, true);
+      return;
+    }
+    throw new Error('usage: octra agent <ls|add|rm|init>');
+  }
   if (cmd === 'model') {
     const sub = pos[1] || 'show';
+    const customList = loadCustomAgents();
     if (sub === 'show' || sub === 'get') {
-      const model = parseComputeModelConfig(loadLocalConfig().compute_model);
-      printOut({ configured: Boolean(model), model }, true);
+      const cfg = loadLocalConfig();
+      const model = parseComputeModelConfig(cfg.compute_model);
+      const localModel = parseLocalModelConfig(cfg.local_model);
+      const agentModels = Object.fromEntries([
+        ...AGENT_IDS.map(id => [id, getAgentModel(id)]),
+        ...customList.map(c => [c.id, getAgentModel(c.id, { customAgents: customList })]),
+        ['local', localModel?.model || null],
+        ['onchain', model ? `${model.label || model.circle_id} (devnet preview)` : 'coming soon']
+      ]);
+      printOut({ configured: Boolean(model), model, agent_models: agentModels }, true);
       return;
     }
     if (sub === 'clear' || sub === 'rm') {
+      const target = pos[2] ? pos[2].toLowerCase() : '';
+      if (target && target !== 'onchain' && target !== 'compute') {
+        const isCustom = customList.some(c => c.id === target);
+        const id = isCustom ? target : resolveAgentId(target, false);
+        if (!PROVIDER_MODELS[id] && !isCustom) throw new Error('unknown provider: ' + target);
+        saveAgentModel(id, '');
+        printOut({ ok: true, cleared: true, agent: id, default_model: getAgentModel(id, { customAgents: customList }) }, true);
+        return;
+      }
       const cfg = loadLocalConfig();
       delete cfg.compute_model;
       saveLocalConfig(cfg);
@@ -303,6 +370,17 @@ async function main() {
       return;
     }
     if (sub === 'set') {
+      const first = (pos[2] || '').toLowerCase();
+      const isComputeFlags = Boolean(opts.circle || opts['graph-root'] || opts['model-root'] || CIRCLE_RE.test(pos[2] || ''));
+      if (!isComputeFlags && first && pos[3]) {
+        const isCustom = customList.some(c => c.id === first);
+        const id = isCustom ? first : resolveAgentId(first, false);
+        if (!PROVIDER_MODELS[id] && !isCustom) throw new Error('unknown provider: ' + first);
+        const modelId = pos.slice(3).join(' ').trim();
+        saveAgentModel(id, modelId);
+        printOut({ ok: true, agent: id, model: modelId }, true);
+        return;
+      }
       const spec = validateComputeSpec({
         label: opts.label || opts.name || '',
         circle_id: opts.circle || pos[2] || '',
@@ -459,6 +537,7 @@ async function main() {
     })();
     if (!CIRCLE_RE.test(circleId)) {
       const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
+      const ownerToken = (!opts['no-shell'] && process.stdin.isTTY) ? crypto.randomBytes(24).toString('hex') : '';
       const client = await runSetupWizard({
         cloudCliPath: __file,
         wasmPath: opts.wasm || DEFAULT_WASM,
@@ -466,7 +545,7 @@ async function main() {
         privacyClass: opts.privacy || 'scoped',
         forceRepl,
         presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
-        spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl),
+        spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
         version: cliVer
       });
       if (!client) return startInteractiveShell({ demo: true, forceRepl, version: cliVer });
@@ -477,6 +556,7 @@ async function main() {
           privacyClass: client.privacyClass || cfgNow.privacy_class || '',
           computeModel: parseComputeModelConfig(cfgNow.compute_model),
           localModel: parseLocalModelConfig(cfgNow.local_model),
+          ownerToken,
           forceRepl
         });
       }
@@ -528,10 +608,13 @@ async function main() {
         privacyClass: cfg.privacy_class || client.privacyClass || ''
       });
     }
+    let ownerToken = '';
     if (process.stdin.isTTY && process.stdout.isTTY && typeof client.exportSessionState === 'function') {
       const active = await pingSession();
-      if (!active) {
-        try { await spawnUnlockDaemon(client, Number(opts.ttl || 1800)); } catch {}
+      const sameWorkspace = Boolean(active && active.circle_id === client.circleId && active.address === client.signer.address && active.rpc_url === client.rpcUrl);
+      if (!active || (sameWorkspace && !active.owner_token_required)) {
+        ownerToken = crypto.randomBytes(24).toString('hex');
+        try { await spawnUnlockDaemon(client, Number(opts.ttl || 1800), getDefaultSock(), ownerToken); } catch { ownerToken = ''; }
       }
     }
     await startInteractiveShell({
@@ -539,6 +622,7 @@ async function main() {
       privacyClass: client.privacyClass || (cfg.circle_id === client.circleId ? cfg.privacy_class || '' : ''),
       computeModel: parseComputeModelConfig(cfg.compute_model),
       localModel: parseLocalModelConfig(cfg.local_model),
+      ownerToken,
       cloudCliPath: __file,
       forceRepl
     });
@@ -558,7 +642,14 @@ async function main() {
       throw new Error('agent session is open on a different Circle or endpoint. Run octra unlock for the intended workspace.');
     }
   }
-  const session = (op, params = {}) => sessionCall(op, { ...params, session_id: activeSock?.session_id });
+  const isAgentSubprocess = Boolean(process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT);
+  const envOwnerToken = process.env.OCTRA_OWNER_TOKEN || '';
+  const session = (op, params = {}) => sessionCall(op, {
+    ...params,
+    session_id: activeSock?.session_id,
+    ...(isAgentSubprocess && !params.callerScope ? { callerScope: 'cloud' } : {}),
+    ...(envOwnerToken && !params.owner_token ? { owner_token: envOwnerToken } : {})
+  });
   const queued = async id => {
     const list = await session('wallet_proposals', { status: 'pending' });
     const p = list.proposals.find(p => p.id === id);
@@ -662,6 +753,99 @@ async function main() {
       ...(network === 'mainnet' ? { docs: NETWORKS.mainnet.docs } : { rpc_url: net.rpc_url })
     }, true);
     return;
+  }
+
+  if (cmd === 'clear') {
+    const res = await callOp('chat_clear', { agent: opts.agent || 'owner' }, (c) => c.clearChatContext({ agent: opts.agent || 'owner' }));
+    const { circleId } = resolveTarget(opts);
+    if (circleId) clearChatHistory(circleId);
+    printOut(res, true);
+    return;
+  }
+
+  if (['encrypt', 'decrypt', 'stealth', 'claim'].includes(cmd)) {
+    if (cmd === 'claim') {
+      const res = await callOp('stealth_scan', { from_epoch: Number(opts['from-epoch'] || 0), limit: Number(opts.limit || 100) }, (c) => c.scanStealthOutputs({ fromEpoch: Number(opts['from-epoch'] || 0), limit: Number(opts.limit || 100) }));
+      printOut({ ...res, note: res.claimable?.length ? pvacRequirementMessage('claim') : 'no unclaimed stealth outputs found' }, true);
+      return;
+    }
+    const enc = await callOp('encrypted_balance', {}, (c) => c.getEncryptedBalance());
+    const st = await callOp('status', {}, (c) => c.getStatus());
+    printOut({
+      op: cmd,
+      address: st.address,
+      public_balance: st.balance,
+      ...enc,
+      note: pvacRequirementMessage(cmd)
+    }, true);
+    return;
+  }
+
+  if (cmd === 'cron') {
+    const sub = pos[1] || 'ls';
+    const client = await getUnlockedClient(opts);
+    const { routines, rev } = await loadRoutines(client);
+    if (sub === 'ls' || sub === 'list') {
+      printOut({ count: routines.length, routines, templates: ROUTINE_TEMPLATES.map(t => ({ id: t.id, name: t.name, schedule: t.schedule })) }, true);
+      return;
+    }
+    if (sub === 'add') {
+      const tpl = opts.template ? ROUTINE_TEMPLATES.find(t => t.id === opts.template) : null;
+      const rec = createRoutineRecord({
+        name: opts.name || tpl?.name || pos[2] || '',
+        schedule: opts.schedule || tpl?.schedule || '*/15 * * * *',
+        agent: opts.agent || 'codex',
+        task: opts.task || opts.prompt || tpl?.task || pos.slice(3).join(' ')
+      });
+      const next = [...routines, rec];
+      const saved = await saveRoutines(client, next, rev, opts.handle || client.handle || 'owner');
+      printOut({ ok: true, routine: rec, tx_hash: saved.tx_hash }, true);
+      return;
+    }
+    if (sub === 'rm' || sub === 'remove' || sub === 'delete') {
+      const id = pos[2];
+      if (!id) throw new Error('usage: octra cron rm <routine_id>');
+      const next = routines.filter(r => r.id !== id);
+      if (next.length === routines.length) throw new Error(`routine "${id}" not found`);
+      const saved = await saveRoutines(client, next, rev, opts.handle || client.handle || 'owner');
+      printOut({ ok: true, removed: id, tx_hash: saved.tx_hash }, true);
+      return;
+    }
+    if (sub === 'install') {
+      const res = installLocalCrontab(routines, { cliPath: __file });
+      printOut({ ok: true, ...res }, true);
+      return;
+    }
+    if (sub === 'export' || sub === 'guide') {
+      const id = pos[2];
+      const target = id ? routines.find(r => r.id === id) : routines[0];
+      if (!target) throw new Error(id ? `routine "${id}" not found` : 'no routines configured yet');
+      const text = buildCloudRoutineGuide(target, { circleId: client.circleId, network: client.network });
+      if (opts.json) printOut({ routine: target, guide: text }, true);
+      else console.log(text);
+      return;
+    }
+    if (sub === 'run') {
+      const id = pos[2];
+      const job = id ? routines.find(r => r.id === id) : routines[0];
+      if (!job) throw new Error(id ? `routine "${id}" not found` : 'no routines configured yet');
+      const prompt = `[Routine: ${job.name}] ${job.task}`;
+      let res;
+      if (job.agent === 'local') {
+        const localCfg = parseLocalModelConfig(loadLocalConfig().local_model);
+        if (!localCfg) throw new Error('no local model configured for routine');
+        res = await runLocalModelTurn({ config: localCfg, client, prompt, sessionSock: activeSock ? activeSocketPath() : null });
+      } else {
+        res = await launchAgent(job.agent, { client, sessionSock: activeSock ? activeSocketPath() : null, prompt, printMode: true, cloudCliPath: __file });
+      }
+      const next = routines.map(r => r.id === job.id ? { ...r, last_run: new Date().toISOString(), last_status: res.code ? 'error' : 'ok' } : r);
+      await saveRoutines(client, next, rev, client.handle || 'owner').catch(() => {});
+      if (opts.json) printOut({ ok: !res.code, routine: job.id, ...res }, true);
+      else console.log(res.stdout || res.stderr || '');
+      if (res.code) process.exitCode = res.code;
+      return;
+    }
+    throw new Error('usage: octra cron <ls|add|run|rm|install|export>');
   }
 
   if (cmd === 'balance') {
@@ -1296,7 +1480,10 @@ async function main() {
   }
 
   if (cmd === 'run') {
-    const agentId = resolveAgentId(pos[1], false);
+    const customList = loadCustomAgents();
+    const rawTarget = String(pos[1] || '').toLowerCase();
+    const customHit = customList.find(c => c.id === rawTarget);
+    const agentId = customHit ? customHit.id : resolveAgentId(pos[1], false);
     if (agentId === 'local') {
       const localCfg = parseLocalModelConfig(loadLocalConfig().local_model);
       if (!localCfg) throw new Error('no local model configured (run "octra local set --model <name>" or "octra local detect")');
@@ -1313,7 +1500,7 @@ async function main() {
       if (res.code) process.exitCode = res.code;
       return;
     }
-    if (!AGENT_IDS.includes(agentId)) throw new Error('usage: octra run <local|claude|codex|kimi|antigravity> [options]');
+    if (!AGENT_IDS.includes(agentId) && !customHit) throw new Error('usage: octra run <local|claude|codex|kimi|antigravity|custom-id> [options]');
     const client = activeSock ? null : await getUnlockedClient(opts);
     const res = await launchAgent(agentId, {
       client,

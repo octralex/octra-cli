@@ -1,4 +1,4 @@
-export { AgentCloudClient, isLocalOnlyContext, isLocalOnlyHandoff, LOCAL_ONLY_TAG, splitUtf8ByByteBudget } from './lib/client.mjs';
+export { AgentCloudClient, CHAT_SESSION_SLOT, isLocalOnlyContext, isLocalOnlyHandoff, LOCAL_ONLY_TAG, splitUtf8ByByteBudget } from './lib/client.mjs';
 export {
   b58Decode,
   b58Encode,
@@ -87,6 +87,49 @@ export {
   runLocalModelTurn,
   validateLocalModelConfig
 } from './lib/local-model.mjs';
+export {
+  buildCustomAgentInitPrompt,
+  customAgentsDir,
+  inspectCustomAgent,
+  loadCustomAgents,
+  removeCustomAgent,
+  runCustomCliAgent,
+  saveCustomAgent,
+  validateCustomAgentManifest
+} from './lib/custom-agents.mjs';
+export {
+  estimateContextStatus,
+  getAgentModel,
+  loadAgentModels,
+  modelCliArgs,
+  modelContextWindow,
+  parseProviderJsonOutput,
+  PROVIDER_MODELS,
+  saveAgentModel,
+  shortModelName
+} from './lib/models.mjs';
+export {
+  computeStealthTag,
+  decryptStealthAmount,
+  ed25519SeedToX25519Private,
+  fetchOctraEncryptedBalance,
+  pvacRequirementMessage,
+  scanOctraStealthOutputs,
+  signEncryptedBalanceRequest,
+  x25519SharedSecret
+} from './lib/octra-privacy.mjs';
+export {
+  buildCloudRoutineGuide,
+  createRoutineRecord,
+  formatCrontabLine,
+  installLocalCrontab,
+  loadRoutines,
+  parseRoutinesDoc,
+  ROUTINE_TEMPLATES,
+  ROUTINES_SLOT,
+  saveRoutines,
+  validateCronExpr
+} from './lib/routines.mjs';
 export { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from './lib/playbook.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
 export { normalizePrivacyClass, Rpc, Signer } from './lib/rpc.mjs';

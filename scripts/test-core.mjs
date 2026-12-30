@@ -1156,3 +1156,162 @@ test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx histor
     await new Promise(resolve => mockRpc.close(resolve));
   }
 });
+
+test('v0.5.0 models, custom agents, routines, pure-JS stealth scan, and ownerToken session guard work cleanly', async () => {
+  const {
+    estimateContextStatus, getAgentModel, modelCliArgs, parseProviderJsonOutput, saveAgentModel, shortModelName
+  } = await import('../lib/models.mjs');
+  const {
+    buildCustomAgentInitPrompt, loadCustomAgents, removeCustomAgent, runCustomCliAgent, saveCustomAgent, validateCustomAgentManifest
+  } = await import('../lib/custom-agents.mjs');
+  const {
+    buildCloudRoutineGuide, createRoutineRecord, formatCrontabLine, parseRoutinesDoc, validateCronExpr
+  } = await import('../lib/routines.mjs');
+  const {
+    computeStealthTag, decryptStealthAmount, ed25519SeedToX25519Private, fetchOctraEncryptedBalance, scanOctraStealthOutputs, x25519SharedSecret
+  } = await import('../lib/octra-privacy.mjs');
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-v050-core-'));
+  const prevHome = process.env.OCTRA_HOME;
+  process.env.OCTRA_HOME = tmpHome;
+  try {
+    assert.equal(getAgentModel('claude'), 'haiku');
+    assert.equal(getAgentModel('codex'), 'low');
+    assert.equal(getAgentModel('kimi'), 'kimi-code/k3.2-flash');
+    assert.equal(getAgentModel('agy'), 'gemini-4-carbon-low');
+    assert.deepEqual(modelCliArgs('claude', 'haiku'), ['--model', 'haiku']);
+    assert.deepEqual(modelCliArgs('codex', 'low'), ['-c', 'model_reasoning_effort="low"']);
+    assert.equal(shortModelName('codex', 'low'), 'fast-low');
+    saveAgentModel('claude', 'sonnet');
+    assert.equal(getAgentModel('claude'), 'sonnet');
+    saveAgentModel('claude', '');
+    assert.equal(getAgentModel('claude'), 'haiku');
+
+    const claudeParsed = parseProviderJsonOutput('claude', JSON.stringify({
+      result: 'done',
+      usage: { input_tokens: 1000, output_tokens: 200 },
+      modelUsage: { 'claude-haiku-4-5': { contextWindow: 200000 } }
+    }));
+    assert.equal(claudeParsed.text, 'done');
+    assert.equal(claudeParsed.usage.used, 1200);
+    assert.equal(claudeParsed.usage.context_window, 200000);
+    const ctxStat = estimateContextStatus({
+      memory: [], feed: [], customAgents: [],
+      contextUsage: new Map([['claude', { used: 20000, context_window: 200000 }]])
+    }, 'claude');
+    assert.equal(ctxStat.pctLeft, 90);
+
+    assert.throws(() => validateCustomAgentManifest({ id: 'claude', command: 'echo' }), /reserved/);
+    const saved = saveCustomAgent({
+      id: 'echo-bot',
+      name: 'Echo Bot',
+      type: 'cli',
+      command: process.execPath,
+      args: ['-e', 'process.stdout.write(process.env.OCTRA_OWNER_TOKEN ? "LEAK" : process.argv[1])', '{{prompt}}'],
+      menu_actions: [{ label: 'ping', prompt: 'hello' }]
+    });
+    assert.equal(loadCustomAgents().length, 1);
+    const prevOwnerTok = process.env.OCTRA_OWNER_TOKEN;
+    process.env.OCTRA_OWNER_TOKEN = 'top-secret-token';
+    try {
+      const cliRes = await runCustomCliAgent(saved.manifest, { prompt: 'world', sockPath: '/tmp/x.sock', circleId: 'oct' + '1'.repeat(44) });
+      assert.equal(cliRes.code, 0);
+      assert.equal(cliRes.stdout, 'world');
+    } finally {
+      if (prevOwnerTok === undefined) delete process.env.OCTRA_OWNER_TOKEN;
+      else process.env.OCTRA_OWNER_TOKEN = prevOwnerTok;
+    }
+    assert.match(buildCustomAgentInitPrompt({ cliPath: 'octra' }), /menu_actions/);
+    assert.equal(removeCustomAgent('echo-bot'), true);
+    assert.equal(loadCustomAgents().length, 0);
+
+    assert.equal(validateCronExpr('*/15 * * * *'), '*/15 * * * *');
+    assert.throws(() => validateCronExpr('bad cron'), /invalid 5-field/);
+    const job = createRoutineRecord({ name: 'Handoff Sweeper', schedule: '*/15 * * * *', agent: 'codex', task: 'sweep' });
+    const parsedDoc = parseRoutinesDoc({ rev: 2, body: JSON.stringify({ version: 1, routines: [job] }) });
+    assert.equal(parsedDoc.routines.length, 1);
+    assert.equal(parsedDoc.rev, 2);
+    assert.match(formatCrontabLine(job), /octra-routine:/);
+    assert.match(buildCloudRoutineGuide(job, { circleId: 'oct' + '1'.repeat(44), network: 'devnet' }), /Cloud Routines/);
+
+    const nodeCrypto = (await import('node:crypto')).default;
+    const receiver = generateWallet();
+    const rxPriv = ed25519SeedToX25519Private(Buffer.from(receiver.private_key, 'base64'));
+    const rxPubKeyObj = nodeCrypto.createPublicKey(nodeCrypto.createPrivateKey({
+      key: Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), rxPriv]),
+      format: 'der', type: 'pkcs8'
+    }));
+    const rxPubRaw = rxPubKeyObj.export({ format: 'der', type: 'spki' }).subarray(-32);
+    const eph = nodeCrypto.generateKeyPairSync('x25519');
+    const ephPubRaw = eph.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+    const shared = nodeCrypto.diffieHellman({
+      privateKey: eph.privateKey,
+      publicKey: nodeCrypto.createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), rxPubRaw]), format: 'der', type: 'spki' })
+    });
+    assert.deepEqual(x25519SharedSecret(rxPriv, ephPubRaw), shared);
+    const tag = computeStealthTag(shared);
+    const nonce = nodeCrypto.randomBytes(12);
+    const pt = Buffer.alloc(40, 0);
+    pt.writeBigUInt64LE(3500000n, 0);
+    const cipher = nodeCrypto.createCipheriv('aes-256-gcm', shared, nonce);
+    const ct = Buffer.concat([cipher.update(pt), cipher.final()]);
+    const encAmount = Buffer.concat([nonce, ct, cipher.getAuthTag()]).toString('base64');
+    const dec = decryptStealthAmount(shared, encAmount);
+    assert.equal(dec.amount, '3.5');
+
+    const fakeRpc = {
+      async call(method, params) {
+        if (method === 'octra_encryptedBalance') {
+          assert.equal(params[0], receiver.address);
+          return { result: { cipher: '0', has_pvac_pubkey: false } };
+        }
+        if (method === 'octra_stealthOutputsPage') {
+          return {
+            result: {
+              outputs: [{ id: 7, claimed: 0, eph_pub: ephPubRaw.toString('base64'), stealth_tag: tag, enc_amount: encAmount, epoch_id: 99, sender_addr: 'oct' + '5'.repeat(44), tx_hash: 'bb'.repeat(32) }],
+              has_more: false
+            }
+          };
+        }
+        return { error: { message: 'unknown' } };
+      }
+    };
+    const encBal = await fetchOctraEncryptedBalance({ rpc: fakeRpc, address: receiver.address, privateKeyB64: receiver.private_key, publicKeyB64: receiver.public_key });
+    assert.equal(encBal.ok, true);
+    assert.equal(encBal.encrypted_balance, '0');
+    const scan = await scanOctraStealthOutputs({ rpc: fakeRpc, privateKeyB64: receiver.private_key });
+    assert.equal(scan.claimable.length, 1);
+    assert.equal(scan.claimable[0].amount, '3.5');
+
+    const sockPath = path.join(tmpHome, 'owner-guard.sock');
+    const ownerToken = 'owner-ram-secret-123';
+    const fakeClient = {
+      circleId: 'oct' + '1'.repeat(44),
+      rpcUrl: 'https://offline.invalid',
+      signer: { address: receiver.address },
+      handle: 'owner',
+      keyEpoch: 1,
+      primaryOctraWalletMeta: () => ({ name: 'octra', chain: 'octra-devnet', address: receiver.address, is_primary: true, has_signer: true }),
+      async getSecret() { return null; },
+      async signWalletMessage() { return { signature: 'sig-ok' }; }
+    };
+    const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 60, ownerToken });
+    try {
+      const ping = await sessionCall('ping', {}, sockPath);
+      assert.equal(ping.owner_token_required, true);
+      const { proposal_id } = await sessionCall('wallet_propose_sign', { name: 'octra', message: 'hi' }, sockPath);
+      await assert.rejects(sessionCall('wallet_approve', { id: proposal_id }, sockPath), /owner approval token required/);
+      await assert.rejects(sessionCall('wallet_approve', { id: proposal_id, owner_token: 'wrong' }, sockPath), /owner approval token required/);
+      await assert.rejects(sessionCall('wallet_approve', { id: proposal_id, owner_token: ownerToken, callerScope: 'cloud' }, sockPath), /agents cannot approve/);
+      await assert.rejects(sessionCall('wallet_reject', { id: proposal_id }, sockPath), /owner approval token required/);
+      const okRes = await sessionCall('wallet_approve', { id: proposal_id, owner_token: ownerToken }, sockPath);
+      assert.equal(okRes.proposal.status, 'executed');
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    if (prevHome === undefined) delete process.env.OCTRA_HOME;
+    else process.env.OCTRA_HOME = prevHome;
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});

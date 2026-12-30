@@ -26,30 +26,33 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | Control | What it does |
 | --- | --- |
 | Enter on an empty prompt | Open the next request, handoff or suggested action |
-| Tab, Shift+Tab or 1 to 7 | Move between home, wallets, memory, handoffs, secrets, agents and approvals |
-| Up/Down before your first message, Left/Right on an empty prompt, or Option/Shift+Up/Down | Switch agents. Option or Shift keeps a draft in place. |
-| Up/down after sending messages | Cycle cleanly through previous messages without changing the active agent |
+| Tab, Shift+Tab, Left/Right (empty prompt) or 1 to 7 | Move between home, wallets, agents, handoffs, memory, secrets and approvals |
+| Up/Down on overview (or Alt/Shift+Up/Down while typing) | Cycle the fixed agent list cleanly without jumping |
+| Up/Down after sending messages | Cycle cleanly through previous messages without changing the active agent |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
-| `/` | Browse Octra commands (`/send`, `/receive`, `/balances`, `/local`, `/secret`, `/sign`, `/approve`). Use Tab to complete |
-| `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit. |
-| `/history [wallet]` | Inspect recent activity, transaction IDs and explorer links. |
-| `/local` | Find a model on this machine or configure an OpenAI-compatible endpoint. |
-| `@local`, `@claude` or `@codex <prompt>` | Choose the recipient for this message and subsequent messages in this Circle. |
-| `/agent` | Choose an active agent (including `local` and `onchain` for Resource Compute) |
-| `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
-| `/playbook` | View or sync the pinned `agents.md` playbook shared with every agent |
-| Up/down, Enter | Select an item, `+ add wallet` / `+ new ...`, and open actions |
+| `/` | Browse alphabetical Octra commands (`/balances`, `/claim`, `/clear`, `/cron`, `/decrypt`, `/encrypt`, `/model`, `/send`, `/stealth`). Agents live only in `@` |
+| `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit |
+| `/encrypt`, `/decrypt`, `/stealth`, `/claim` | Manage Octra encrypted PVAC balance and scan/claim incoming stealth OCT (public + encrypted balances always shown) |
+| `/history [wallet]` | Inspect recent activity, transaction IDs and explorer links |
+| `/model` | Switch models across ALL providers (fastest lowest-tier models enabled by default; Octra Private Onchain marked coming soon) |
+| `/local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
+| `@local`, `@claude`, `@codex`, `@<custom> <prompt>` | Switch active chat recipient or send a prompt. Cloud agents share recent chat, memory and handoffs; `@local` stays isolated |
+| `/clear` or `/new` | Clear shared chat context via a Circle boundary tx so all agents and devices start fresh |
+| `/handoffs new`, `4 handoffs` | Create, save & run now, claim, checkpoint and complete tasks (`open -> claimed -> done`) |
+| `/cron` | Schedule autonomous handoff sweepers, install local crontab, or export VPS / Cloud Routine guides |
+| `3 agents` -> `n` (`add your own (advanced)`) | Register any custom CLI or OpenAI-compatible harness + copyable self-setup init prompt |
+| `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |
+| Up/down, Enter | Select an item, `+ add wallet` / `+ add your own (advanced)` / `+ new ...`, and open actions |
 | Option+Left/Right, Option+Backspace | Move or delete by word in any prompt or text field |
 | Mouse wheel / trackpad / Page Up-Down | Scroll persistent home chat, item details, and review dialogs |
 | A | Jump from an agent or wallet to its first pending request for review |
 | N, R | Create an item or refresh the workspace while browsing |
 | Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |
 | Esc | Dismiss a dialog, clear draft, jump to latest chat, or toggle home overview |
-| `/clear` | Clear persistent home chat and prompt history |
 | `/lock` | End the matching local agent session and quit |
 | Ctrl+C | Leave the interface. An existing local agent session can stay open |
 
-Plain text on Home goes to the active agent. For example, `send 1 OCT to iris` asks your agent, while `/send 1 OCT to iris` opens Octra's review. Use **6 Agents** to stop a running prompt. Completed actions remain in the workspace.
+Plain text on Home goes straight to the active agent, with current model and context % shown in the header and prompt bar. Try Octra-native prompts without slash commands: `"build a minimal rust #![no_std] wasm_v1 Octra Circle program for escrow and test it"`, `"audit this repo and create a handoff to codex"`, or `"design a minimalist single-file web app and host it in an Octra Circle"`. Use **3 Agents** to stop a running prompt or change model tier.
 
 Use `octra help` for the command map, `octra help wallet` for a topic or `octra help all` for the full list. Piped commands that return structured data keep JSON output. Use `--json` for the same format in a terminal.
 
@@ -82,7 +85,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 - A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
 - Launching a cloud agent sends decrypted shared context to the provider. Use `--private` with `octra ctx put` or assign a handoff to `local` for local-only context. Keep credentials out of chat and notes. Enter a value through `/secret` or paste one `NAME=value` pair per line in `/secret env`.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
-- MCP exposes 23 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
+- MCP exposes 23 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. The TUI binds its local session daemon to a RAM-only owner token stripped from agent subprocesses so agents cannot approve, reject, or withdraw even via shell commands, and in-chat review modals include one-step reject. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
 - Use `octra lock` to close the local session. The default idle timeout is 30 minutes. Requests live in that session and disappear when it closes. Passive approval checks do not extend the timeout.
 - Plain OCT follows the active Circle. An explicit network must match the signing wallet. A watch-only address cannot sign. Unavailable token precision is shown in raw units.
 
@@ -118,6 +121,23 @@ octra model set --circle <root_circle_id> --method infer --graph-root <hex64> --
 octra model show
 octra compute --prompt "hello from octra"
 octra compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --params '[...]'
+
+# Models, custom harnesses, and autonomous routines
+octra model show
+octra model set claude haiku
+octra model set codex low
+octra agent ls
+octra agent init
+octra cron ls
+octra cron add --template handoff-sweeper --agent codex
+octra cron export
+
+# Octra privacy (public + encrypted balance, stealth scan)
+octra encrypt
+octra decrypt
+octra stealth
+octra claim
+octra clear
 
 # Check or connect claude code, codex, kimi, and antigravity subscriptions
 octra subs

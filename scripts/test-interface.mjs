@@ -289,7 +289,7 @@ test('an agent prompt does not block review and a local stop uses the prompt sig
   await actions.submit('@codex test prompt');
   assert.equal(app.runs.size, 1);
   assert.equal(nextAction(app).tab, 'approvals');
-  app.tab = 'agents'; app.cursor.agents = 1;
+  app.tab = 'agents'; app.cursor.agents = sectionItems(app, 'agents').findIndex(a => a.id === 'codex');
   await actions.activate();
   await delay(0);
   assert.equal(app.runs.size, 0);
@@ -611,7 +611,7 @@ test('the header keeps critical state and exposes additional context at wider si
   const t = theme({ COLORTERM: 'truecolor' }, true, true);
   const app = demoWorkspace();
   const output = w => plain(frame(app, t, w, 24).join('\n'));
-  assert.match(output(79), /1 home.*2 wallets.*3 memory.*4 handoffs.*5 secrets.*6 agents.*7 approvals \(1\)/);
+  assert.match(output(79), /1 home.*2 wallets.*3 agents.*4 handoffs.*5 memory.*6 secrets.*7 approvals \(1\)/);
   const mono = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
   assert.match(frame(app, mono, 79, 24).join('\n'), /\[1 home\].*7 approvals/);
   assert.match(output(79), /devnet.*offline preview/);
@@ -633,7 +633,7 @@ test('agent and wallet shortcuts select only relevant pending requests', () => {
   const ids = () => relatedRequests(app).map(p => p.id);
   app.tab = 'agents';
   assert.deepEqual(ids(), []);
-  app.cursor.agents = 1;
+  app.cursor.agents = sectionItems(app, 'agents').findIndex(a => a.id === 'codex');
   assert.deepEqual(ids(), [8]);
   const screen = frame(app, t, 105, 30).join('\n');
   assert.match(screen, /a approvals/);
@@ -1274,11 +1274,130 @@ test('home shows wallet shortcuts once and keeps the active recipient on narrow 
   app.localModel = { model: 'sample', url: 'http://127.0.0.1:11434/v1' };
   const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
   const home = plain(frame(app, t, 79, 24).join('\n'));
-  for (const cmd of ['/send', '/receive', '/history']) assert.equal(home.split(cmd).length, 2);
-  assert.match(home, /wallets.*latest.*agents/);
+  for (const cmd of ['/send', '/receive', '/encrypt']) assert.equal(home.split(cmd).length, 2);
+  assert.match(home, /wallets.*agents.*latest/);
+  assert.match(home, /enc 0 OCT/);
   assert.equal(home.split('2.5 OCT').length, 2);
   const wide = plain(frame(app, t, 131, 30).join('\n'));
   assert.equal(wide.split('Release checklist').length, 2);
   assert.match(plain(frame(app, t, 20, 7).join('\n')), /send 2\.5 OCT/);
   assert.match(plain(frame(app, t, 26, 11).join('\n')), /local >/);
+});
+
+test('v0.5.0 slash commands are alphabetical with zero agents, agents stay fixed when cycling, and /clear writes a Circle tx', async () => {
+  const { commands, readyAgents } = await import('../lib/workspace.mjs');
+  const labels = commands.map(c => c.cmd);
+  assert.deepEqual(labels, [...labels].sort((a, b) => a.localeCompare(b)));
+  for (const agentCmd of ['claude', 'codex', 'kimi', 'antigravity', 'agy', 'onchain']) {
+    assert.ok(!labels.includes(agentCmd), 'unexpected agent slash command: ' + agentCmd);
+  }
+  for (const privCmd of ['encrypt', 'decrypt', 'stealth', 'claim', 'clear', 'new', 'cron', 'model']) {
+    assert.ok(labels.includes(privCmd), 'missing slash command: ' + privCmd);
+  }
+
+  const app = demoWorkspace();
+  const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  const before = plain(frame(app, t, 120, 26).join('\n'));
+  const colBefore = before.slice(before.indexOf('agents'));
+  const claudePosBefore = colBefore.indexOf('* claude code');
+  const codexPosBefore = colBefore.indexOf('* codex');
+  const agyPosBefore = colBefore.indexOf('* antigravity');
+  assert.ok(claudePosBefore > 0 && codexPosBefore > claudePosBefore && agyPosBefore > codexPosBefore);
+
+  app.demo = false;
+  let clearedCircle = false;
+  let clearFeedCalls = 0;
+  let confirmOpts = null;
+  let rejectedViaSession = false;
+  const actions = createActions(app, {
+    client: {
+      circleId: 'oct' + '1'.repeat(44),
+      async clearChatContext({ agent }) {
+        clearedCircle = agent;
+        return { ok: true, tx_hash: 'deadbeef12345678', session_epoch: 1, cleared_at: new Date().toISOString() };
+      },
+      async getStatus() { return app.status; },
+      async listContexts() { return { contexts: app.memory }; },
+      async listHandoffs() { return { handoffs: app.handoffs }; },
+      async listSecrets() { return { secrets: [] }; },
+      primaryOctraWalletMeta() { return app.wallets[0]; },
+      async scanStealthOutputs() {
+        return { scanned: 12, claimable: [{ id: 4, amount: '2.5', epoch: 100, sender: 'oct' + '9'.repeat(44), tx_hash: 'aa'.repeat(32) }] };
+      },
+      async getEncryptedBalance() {
+        return { ok: true, status: 'zero', encrypted_balance: '0', cipher_present: false, has_pvac_pubkey: false };
+      }
+    },
+    feed() {},
+    clearFeed() { clearFeedCalls++; app.feed = []; app.history = []; },
+    open(tab) { app.tab = tab; },
+    draw() {},
+    notify() {},
+    busy() {},
+    info(title, desc, rows) { confirmOpts = { title, desc, rows }; },
+    pick: async () => 'review',
+    confirm: async (title, rows, verb, warning, opts) => {
+      confirmOpts = { title, rows, verb, warning, opts };
+      return opts?.rejectLabel === 'reject' ? 'reject' : true;
+    }
+  });
+
+  actions.cycleAgent(1);
+  const after = plain(frame(app, t, 120, 26).join('\n'));
+  const colAfter = after.slice(after.indexOf('agents'));
+  assert.ok(colAfter.indexOf('* claude code') < colAfter.indexOf('* codex') && colAfter.indexOf('* codex') < colAfter.indexOf('* antigravity'));
+  assert.ok(readyAgents(app).includes('codex'));
+
+  await assert.rejects(actions.submit('/claude hi'), /@claude/);
+  await assert.rejects(actions.submit('/codex hi'), /@codex/);
+  await assert.rejects(actions.submit('/onchain hi'), /@onchain/);
+
+  await actions.submit('/clear');
+  assert.ok(clearedCircle);
+  assert.equal(clearFeedCalls, 1);
+
+  await actions.submit('/claim');
+  assert.match(confirmOpts.title, /stealth outputs \/ claim/);
+  assert.equal(app.stealthOutputs.length, 1);
+
+  await actions.submit('/encrypt 1.5');
+  assert.match(confirmOpts.title, /octra privacy \/ encrypt/);
+  assert.match(confirmOpts.desc, /PVAC-HFHE/);
+
+  app.demo = true;
+  const pendingProposal = {
+    id: 8, kind: 'tx', agent: 'codex', wallet: 'octra', chain: 'octra-devnet', address: app.wallets[0].address, status: 'pending',
+    prepared: { amount: '2.5', unit: 'OCT', to: 'octDemoTarget', family: 'octra', simulation_ok: true }
+  };
+  app.approvals = [pendingProposal];
+  await actions.submit('/approve 8');
+  assert.equal(confirmOpts.opts?.rejectLabel, 'reject');
+  assert.equal(pendingProposal.status, 'rejected');
+  assert.equal(rejectedViaSession, false);
+});
+
+test('v0.5.0 CLI model/agent subcommands work cleanly and never touch user config', () => {
+  const isoHome = fs.mkdtempSync(path.join(home, 'v050-cli-'));
+  const env = { HOME: isoHome, OCTRA_HOME: isoHome, PATH: process.env.PATH };
+  const run = (...args) => {
+    const res = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8', timeout: 5000 });
+    assert.equal(res.status, 0, res.stderr);
+    return JSON.parse(res.stdout);
+  };
+  const show1 = run('model', 'show');
+  assert.equal(show1.agent_models.claude, 'haiku');
+  assert.equal(show1.agent_models.codex, 'low');
+  assert.equal(show1.agent_models.onchain, 'coming soon');
+  const set1 = run('model', 'set', 'claude', 'sonnet');
+  assert.equal(set1.model, 'sonnet');
+  assert.equal(run('model', 'show').agent_models.claude, 'sonnet');
+  assert.equal(run('model', 'clear', 'claude').default_model, 'haiku');
+
+  const added = run('agent', 'add', 'mybot', '--name', 'My Bot', '--command', 'echo', '--args', '{{prompt}}');
+  assert.equal(added.ok, true);
+  assert.equal(run('agent', 'ls').count, 1);
+  assert.equal(run('agent', 'rm', 'mybot').removed, true);
+  assert.equal(run('agent', 'ls').count, 0);
+  const initRes = run('agent', 'init', '--json');
+  assert.match(initRes.prompt, /menu_actions/);
 });

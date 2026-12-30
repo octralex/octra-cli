@@ -53,6 +53,7 @@ node __CLOUD_CLI__ secret ls
 node __CLOUD_CLI__ wallet ls
 node __CLOUD_CLI__ wallet balance octra
 node __CLOUD_CLI__ wallet balance <name>
+node __CLOUD_CLI__ wallet history <name> [--limit 10]
 node __CLOUD_CLI__ wallet tokens <name> [--tokens 0x...,0x...]
 node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra> --method <rpc_method> --params '[...]'
 node __CLOUD_CLI__ model show

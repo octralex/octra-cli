@@ -32,8 +32,11 @@ import {
 } from '../lib/crypto.mjs';
 import {
   buildSolanaTransferTx,
+  deriveSnsDomainKey,
   encodeErc20Call,
+  ensNamehash,
   evmAddressFromPriv,
+  isOnEd25519Curve,
   keccak256,
   parseDecimalUnits,
   parseSolanaSecret,
@@ -80,7 +83,16 @@ import { deployPayloadJson } from '../lib/rpc.mjs';
 import { pkcs8FromRawEd25519, verifyEd25519 } from '../lib/crypto.mjs';
 import { pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { parseMiniFlags } from '../lib/tui.mjs';
-import { executeReadOnlyChainCall, generateExternalWallet, importExternalWallet, normalizeChain } from '../lib/wallets.mjs';
+import {
+  executeReadOnlyChainCall,
+  fetchExternalTxHistory,
+  generateExternalWallet,
+  importExternalWallet,
+  normalizeChain,
+  resolveEnsName,
+  resolveSnsName,
+  validateRecipientSyntax
+} from '../lib/wallets.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI_PATH = path.join(ROOT, 'cli', 'cloud.mjs');
@@ -309,7 +321,7 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
   assert.throws(() => parseIntent('do something completely unsupported'), /could not parse intent/);
 });
 
-test('session daemon and 22-tool MCP server enforce secret policies, wallet opacity, intents, compute quotes, and approval queue', async () => {
+test('session daemon and 23-tool MCP server enforce secret policies, wallet opacity, intents, compute quotes, and approval queue', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-test-'));
   const sockPath = path.join(tmpDir, 'session.sock');
   const privHex = '0x' + '00'.repeat(31) + '01';
@@ -394,7 +406,7 @@ test('session daemon and 22-tool MCP server enforce secret policies, wallet opac
     mcp.kill();
     assert.equal(responses.length, 9);
     assert.equal(responses[0].result.serverInfo.name, 'octra');
-    assert.equal(responses[1].result.tools.length, 22);
+    assert.equal(responses[1].result.tools.length, 23);
     assert.match(responses[2].result.content[0].text, /0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf/);
     assert.equal(responses[3].result.isError, true);
     assert.match(responses[3].result.content[0].text, /access denied/);
@@ -851,7 +863,7 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
         return;
       }
       if (mode === 'tools' && calls === 1) {
-        assert.ok(Array.isArray(payload.tools) && payload.tools.length === 22);
+        assert.ok(Array.isArray(payload.tools) && payload.tools.length === 23);
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({
           choices: [{
@@ -937,5 +949,152 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
     await srv.close();
     await new Promise(resolve => mockServer.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx history work cleanly', async () => {
+  assert.equal(
+    ensNamehash('vitalik.eth'),
+    '0xee6c4522aab0003e8d14cd40a6af439055fd2577951148c14b6cea9a53475835'
+  );
+  assert.equal(deriveSnsDomainKey('bonfida.sol').key, 'Crf8hzfthWGbGbLTVCiqRqV5MVnbpHB1L9KQMd6gsinb');
+  assert.equal(deriveSnsDomainKey('toly.sol').key, 'FX1APjKbFu6M8GKb3dGXcZLXjxX4fGaYwvHqb5Vaee8q');
+
+  assert.equal(validateRecipientSyntax('vitalik.eth', 'evm'), '');
+  assert.match(validateRecipientSyntax('vitalik.eth', 'solana'), /EVM wallets/);
+  assert.match(validateRecipientSyntax('vitalik.eth', 'octra'), /EVM wallets/);
+  assert.equal(validateRecipientSyntax('toly.sol', 'solana'), '');
+  assert.match(validateRecipientSyntax('toly.sol', 'evm'), /Solana wallets/);
+  assert.match(validateRecipientSyntax('toly.sol', 'octra'), /Solana wallets/);
+  assert.match(validateRecipientSyntax('alice.xyz', 'evm'), /unsupported domain/);
+  assert.equal(validateRecipientSyntax('studio', 'evm', { knownWallets: [{ name: 'studio' }] }), '');
+  assert.equal(parseIntent('send 0.01 eth vitalik.eth').to, 'vitalik.eth');
+  assert.equal(parseIntent('send 0.1 sol to toly.sol').to, 'toly.sol');
+
+  const { b58Decode } = await import('../lib/crypto.mjs');
+  const tolyDerived = deriveSnsDomainKey('toly.sol');
+  const offCurveDerived = deriveSnsDomainKey('wrapped.sol');
+  const validOwnerBytes = b58Decode('86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY');
+  const pdaOwnerBytes = b58Decode(tolyDerived.key);
+  assert.equal(isOnEd25519Curve(validOwnerBytes), true);
+  assert.equal(isOnEd25519Curve(pdaOwnerBytes), false);
+
+  let octraAttempts = 0;
+  const mockRpc = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    if (req.url.startsWith('/btc/address/')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify([{
+        txid: 'a'.repeat(64),
+        status: { confirmed: true, block_height: 850000, block_time: 1700000000 },
+        vin: [{ prevout: { scriptpubkey_address: 'bc1qotheraddress000000000000000000000000000', value: 500000 } }],
+        vout: [{ scriptpubkey_address: '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa', value: 250000 }]
+      }]));
+      return;
+    }
+    const payload = JSON.parse(body || '{}');
+    const ok = result => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id || 1, result }));
+    };
+    const fail = (code, message) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id || 1, error: { code, message } }));
+    };
+    if (payload.method === 'eth_call') {
+      const [{ to, data }] = payload.params;
+      const vitalikNode = ensNamehash('vitalik.eth').slice(2);
+      const ccipNode = ensNamehash('offchain.eth').slice(2);
+      const missingNode = ensNamehash('missing.eth').slice(2);
+      if (to.toLowerCase() === '0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e') {
+        if (data === '0x0178b8bf' + vitalikNode) return ok('0x' + '0'.repeat(24) + '1111111111111111111111111111111111111111');
+        if (data === '0x0178b8bf' + ccipNode) return ok('0x' + '0'.repeat(24) + '2222222222222222222222222222222222222222');
+        if (data === '0x0178b8bf' + missingNode) return ok('0x' + '0'.repeat(64));
+      }
+      if (to.toLowerCase() === '0x1111111111111111111111111111111111111111' && data === '0x3b3b57de' + vitalikNode) {
+        return ok('0x' + '0'.repeat(24) + 'd8da6bf26964af9d7eed9e03e53415d37aa96045');
+      }
+      if (to.toLowerCase() === '0x2222222222222222222222222222222222222222') {
+        return fail(3, 'execution reverted: OffchainLookup(0x556f1830)');
+      }
+      return ok('0x' + '0'.repeat(64));
+    }
+    if (payload.method === 'getAccountInfo') {
+      const [key] = payload.params;
+      if (key === tolyDerived.key) {
+        const raw = Buffer.concat([b58Decode(tolyDerived.parent), validOwnerBytes, Buffer.alloc(32, 0)]);
+        return ok({ value: { owner: tolyDerived.program, data: [raw.toString('base64'), 'base64'] } });
+      }
+      if (key === offCurveDerived.key) {
+        const raw = Buffer.concat([b58Decode(offCurveDerived.parent), pdaOwnerBytes, Buffer.alloc(32, 0)]);
+        return ok({ value: { owner: offCurveDerived.program, data: [raw.toString('base64'), 'base64'] } });
+      }
+      return ok({ value: null });
+    }
+    if (payload.method === 'octra_transactionsByAddress') {
+      octraAttempts++;
+      if (octraAttempts === 1) return fail(-32012, 'committed state changed during read; retry');
+      return ok({
+        total: 1,
+        transactions: [{
+          hash: 'f'.repeat(64),
+          epoch: 2187936,
+          from: payload.params[0],
+          to: 'oct' + '2'.repeat(44),
+          amount: '1.25',
+          timestamp: 1798604858,
+          op_type: 'standard'
+        }]
+      });
+    }
+    if (payload.method === 'getSignaturesForAddress') {
+      return ok([{ signature: '5'.repeat(88), slot: 487658696, blockTime: 1798604418, confirmationStatus: 'finalized', err: null }]);
+    }
+    if (payload.method === 'eth_getTransactionCount') {
+      return ok('0x7');
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise(resolve => mockRpc.listen(0, '127.0.0.1', resolve));
+  const { port } = mockRpc.address();
+  const rpcUrl = `http://127.0.0.1:${port}`;
+  try {
+    const ens = await resolveEnsName('vitalik.eth', { rpcUrl });
+    assert.equal(ens.address, '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045');
+    assert.equal(ens.resolved_from, 'ens');
+    await assert.rejects(resolveEnsName('missing.eth', { rpcUrl }), /no resolver/);
+    await assert.rejects(resolveEnsName('offchain.eth', { rpcUrl }), /CCIP-Read/);
+
+    const sns = await resolveSnsName('toly.sol', { rpcUrl });
+    assert.equal(sns.address, '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY');
+    assert.equal(sns.resolved_from, 'sns');
+    await assert.rejects(resolveSnsName('wrapped.sol', { rpcUrl }), /tokenized|PDA/);
+    await assert.rejects(resolveSnsName('nobody12345.sol', { rpcUrl }), /not found/);
+
+    const octAddr = generateWallet().address;
+    const octHist = await fetchExternalTxHistory({ chain: 'octra-devnet', address: octAddr, rpcUrl, limit: 5 });
+    assert.equal(octraAttempts, 2);
+    assert.equal(octHist.transactions.length, 1);
+    assert.equal(octHist.transactions[0].direction, 'out');
+    assert.equal(octHist.transactions[0].amount, '1.25');
+
+    const solHist = await fetchExternalTxHistory({ chain: 'solana', address: '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY', rpcUrl, limit: 5 });
+    assert.equal(solHist.transactions.length, 1);
+    assert.equal(solHist.transactions[0].status, 'finalized');
+
+    const btcHist = await fetchExternalTxHistory({ chain: 'btc', address: '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa', rpcUrl: `${rpcUrl}/btc`, limit: 5 });
+    assert.equal(btcHist.transactions.length, 1);
+    assert.equal(btcHist.transactions[0].direction, 'in');
+    assert.equal(btcHist.transactions[0].amount, '0.0025');
+
+    const baseHist = await fetchExternalTxHistory({ chain: 'base', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', rpcUrl, limit: 5, etherscanApiKey: '' });
+    assert.equal(baseHist.source, 'rpc_nonce_only');
+    assert.equal(baseHist.nonce, 7);
+    assert.match(baseHist.explorer_url, /basescan\.org/);
+  } finally {
+    await new Promise(resolve => mockRpc.close(resolve));
   }
 });

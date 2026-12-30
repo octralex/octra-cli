@@ -67,7 +67,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 - A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
 - Launching a cloud agent sends decrypted shared notes and handoffs to that provider. Connect a local model with `/local` (Ollama, LM Studio, llama.cpp / MLX on `127.0.0.1`) to keep prompts off cloud providers, and mark sensitive notes or handoffs `local-only` (`--private`) so cloud MCP agents cannot read or modify them and `@local` chat turns are excluded from cloud agent prompts. Keep credentials out of prompts and shared memory; enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
-- MCP exposes 22 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
+- MCP exposes 23 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
 - Use `octra lock` to close the local session. The default idle timeout is 30 minutes. Requests live in that session and disappear when it closes. Passive approval checks do not extend the timeout.
 - Plain OCT follows the active Circle. An explicit network must match the signing wallet. A watch-only address cannot sign. Unavailable token precision is shown in raw units.
 
@@ -133,11 +133,12 @@ octra exec --secret env/dev -- npm run dev
 # Built-in Octra wallet + Multi-chain Wallets (evm, base, arbitrum, sepolia, solana, solana-devnet, octra, btc)
 octra wallet ls
 octra wallet balance octra
-octra wallet new ops/eth --chain base
+octra wallet history octra
 octra wallet import ops/sol --chain solana
+octra wallet new ops/eth --chain base
 octra wallet add treasury/eth --chain evm --address 0x...
 octra wallet tokens ops/sol
-octra wallet send ops/eth --to 0x... --amount 0.01
+octra wallet send ops/eth --to vitalik.eth --amount 0.01
 octra wallet sign octra --message "Verify ownership"
 octra wallet proposals
 octra wallet approve 1

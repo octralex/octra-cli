@@ -416,7 +416,7 @@ test('CLI, SDK and MCP interoperate through the same disposable owner review que
     assert.equal(init.serverInfo.name, 'octra');
     assert.equal(init.serverInfo.version, fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim());
     const names = list.tools.map(o => o.name);
-    assert.equal(new Set(names).size, 22);
+    assert.equal(new Set(names).size, 23);
     assert.ok(names.includes('cloud_wallet_propose_tx') && names.includes('cloud_wallet_propose_sign') && names.includes('cloud_circle_propose_compute'));
     assert.ok(!names.includes('cloud_wallet_approve'));
   } finally { await server.close(); }
@@ -634,7 +634,7 @@ test('agent and wallet shortcuts select only relevant pending requests', () => {
   assert.deepEqual(ids(), [8]);
   const screen = frame(app, t, 105, 30).join('\n');
   assert.match(screen, /a approvals/);
-  assert.match(screen, /MCP . 22 tools/);
+  assert.match(screen, /MCP . 23 tools/);
   app.tab = 'wallets';
   assert.deepEqual(ids(), [8]);
   app.cursor.wallets = 1;
@@ -1057,4 +1057,88 @@ test('agent cycling, unstuck history, plain send routing, guided /send, and /rec
   viewApp.tab = 'handoffs';
   viewApp.cursor.handoffs = viewApp.handoffs.length - 1;
   assert.match(plain(frame(viewApp, t, 105, 30).join('\n')), /local-only/);
+});
+
+test('add wallet puts import first, wallets show tx history inline and in menu, and send validates .eth/.sol upfront', async () => {
+  const app = demoWorkspace();
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  for (let i = 0; i < app.wallets.length; i++) {
+    app.tab = 'wallets';
+    app.cursor.wallets = i;
+    const screen = plain(frame(app, t, 105, 30).join('\n'));
+    assert.match(screen, /recent transactions/);
+  }
+
+  app.demo = false;
+  const pickLog = [];
+  const askLog = [];
+  const infoLog = [];
+  const prepared = [];
+  const actions = createActions(app, {
+    client: {
+      circleId: 'oct' + '1'.repeat(44),
+      resolveRecipientAddress: async (raw, family) => {
+        if (raw === 'vitalik.eth' && family === 'evm') {
+          return { address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', resolved_from: 'ens' };
+        }
+        throw new Error('not found: ' + raw);
+      },
+      prepareWalletTx: async params => {
+        prepared.push(params);
+        return { wallet: params.name, chain: 'base', address: app.wallets[1].address, prepared: { amount: params.amount, unit: 'ETH', to: params.to, recipient_resolved: params.recipientResolved, family: 'evm', simulation_ok: true } };
+      },
+      getWalletHistory: async name => ({
+        name,
+        chain: 'base',
+        address: app.wallets[1].address,
+        explorer_url: 'https://basescan.org/address/' + app.wallets[1].address,
+        transactions: [{ hash: '0x' + 'a'.repeat(64), direction: 'in', amount: '0.25', unit: 'ETH', block: 12345, status: 'confirmed' }]
+      })
+    },
+    feed() {}, open(tab) { app.tab = tab; }, draw() {}, notify() {}, busy() {},
+    info(title, desc, rows) { infoLog.push({ title, desc, rows }); },
+    pick: async (title, options) => {
+      pickLog.push({ title, values: options.map(o => o.value) });
+      if (title === 'add wallet') throw new Error('stop-after-menu');
+      if (title.startsWith('studio /')) return 'history';
+      return options[0]?.value;
+    },
+    ask: async (title, hint, opts) => {
+      askLog.push({ title, description: opts?.description || '', validate: opts?.validate });
+      if (title.includes('amount')) return '0.01';
+      if (title.includes('call data')) return '';
+      return 'vitalik.eth';
+    },
+    confirm: async () => false
+  });
+
+  await assert.rejects(actions.newItem('wallets'), /stop-after-menu/);
+  const addMenu = pickLog.find(p => p.title === 'add wallet');
+  assert.deepEqual(addMenu.values, ['import', 'new', 'watch']);
+
+  app.tab = 'wallets';
+  app.cursor.wallets = 1;
+  await actions.activate();
+  const wMenu = pickLog.find(p => p.title.startsWith('studio /'));
+  assert.ok(wMenu.values.includes('history'));
+  assert.match(infoLog.at(-1).title, /transaction history \/ studio/);
+  assert.ok(infoLog.at(-1).rows.some(([, v]) => String(v).includes('0x' + 'a'.repeat(64))));
+
+  askLog.length = 0;
+  await assert.rejects(actions.submit('/send 0.01 eth from studio to toly.sol'), /Solana wallets/);
+  assert.equal(askLog.length, 0);
+  await assert.rejects(actions.submit('/send 0.01 eth from studio to nope.xyz'), /unsupported domain/);
+  assert.equal(askLog.length, 0);
+  await assert.rejects(actions.submit('/send 0.01 eth from studio to missing.eth'), /not found/);
+  assert.equal(askLog.length, 0);
+
+  await actions.submit('/send 0.01 eth from studio to vitalik.eth');
+  assert.equal(prepared.at(-1).to, '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045');
+  assert.match(prepared.at(-1).recipientResolved, /vitalik\.eth -> 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045 \(ens\)/);
+
+  askLog.length = 0;
+  await actions.submit('/send vitalik.eth');
+  const amtAsk = askLog.find(a => a.title.includes('amount'));
+  assert.ok(amtAsk);
+  assert.match(amtAsk.description, /vitalik\.eth -> 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045 \(ens\)/);
 });

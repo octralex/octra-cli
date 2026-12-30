@@ -1025,6 +1025,13 @@ async function main() {
       printOut(res, true);
       return;
     }
+    if (sub === 'history' || sub === 'txs') {
+      const name = pos[2] || 'octra';
+      const limit = Number(opts.limit || 10);
+      const res = await callOp('wallet_history', { name, limit }, (c) => c.getWalletHistory(name, { limit }));
+      printOut(res, true);
+      return;
+    }
     if (sub === 'proposals' || sub === 'approvals') {
       if (!activeSock) throw new Error('session daemon is locked (proposals live in the unlocked RAM daemon)');
       const res = await session('wallet_proposals', { status: opts.status || 'all' });

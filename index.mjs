@@ -31,9 +31,12 @@ export {
 export {
   buildSolanaTransferTx,
   decodeAbiString,
+  deriveSnsDomainKey,
   encodeErc20Call,
+  ensNamehash,
   evmAddressFromPriv,
   formatDecimalUnits,
+  isOnEd25519Curve,
   keccak256,
   parseDecimalUnits,
   parsePrivHex32,
@@ -89,13 +92,21 @@ export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/netwo
 export { normalizePrivacyClass, Rpc, Signer } from './lib/rpc.mjs';
 export {
   executeReadOnlyChainCall,
+  explorerAddressUrl,
+  explorerTxUrl,
   EXTERNAL_CHAINS,
   fetchExternalBalance,
   fetchExternalTokens,
+  fetchExternalTxHistory,
   generateExternalWallet,
   importExternalWallet,
+  isEnsName,
+  isSnsName,
   normalizeChain,
   prepareChainTxProposal,
+  resolveEnsName,
+  resolveSnsName,
   signAndBroadcastChainTx,
-  signExternalMessage
+  signExternalMessage,
+  validateRecipientSyntax
 } from './lib/wallets.mjs';

@@ -20,6 +20,8 @@ const { historyDetails, walletTransactions } = await import('../lib/history.mjs'
 const { createWorkspace, demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, promptRoute, relatedRequests, reviewFields, sectionItems, sections } = await import('../lib/workspace.mjs');
 const { createActions } = await import('../lib/actions.mjs');
 const { frame } = await import('../lib/views.mjs');
+const { chatPreview, exampleChat } = await import('../lib/chat.mjs');
+const { buildTurnPrompt } = await import('../lib/agents.mjs');
 const { getStateDir, sessionCall, startSessionServer, STATE_DIR } = await import('../lib/session.mjs');
 assert.equal(STATE_DIR, home);
 assert.equal(getStateDir(), home);
@@ -171,10 +173,11 @@ test('zero-setup preview and help are plain when piped and never migrate or open
   const empty = fs.mkdtempSync(path.join(home, 'demo-'));
   fs.mkdirSync(path.join(empty, '.octra-cloud'));
   fs.writeFileSync(path.join(empty, '.octra-cloud/config.json'), '{"handle":"no-contact"}');
-  for (const args of [['demo'], ['--demo'], ['-h'], ['help', 'wallet'], ['wallet', '--help'], ['privacy'], ['-v']]) {
+  for (const args of [['demo'], ['demo', '--chat'], ['--demo'], ['-h'], ['help', 'wallet'], ['wallet', '--help'], ['privacy'], ['-v']]) {
     const res = spawnSync(process.execPath, [cli, ...args], { env: { HOME: empty, TERM: 'dumb', PATH: '' }, encoding: 'utf8', timeout: 5000 });
     assert.equal(res.status, 0, res.stderr);
     assert.doesNotMatch(res.stdout, /[\x00\x1b]|no-contact/);
+    if (args.includes('--chat')) assert.match(res.stdout, /shared chat.*4 messages.*@codex/);
     if (args.includes('wallet')) assert.match(res.stdout, /wallet balance/);
     if (args[0].includes('demo')) assert.match(res.stdout, /preview/);
   }
@@ -1400,4 +1403,78 @@ test('v0.5.0 CLI model/agent subcommands work cleanly and never touch user confi
   assert.equal(run('agent', 'ls').count, 0);
   const initRes = run('agent', 'init', '--json');
   assert.match(initRes.prompt, /menu_actions/);
+});
+
+test('shared chat preview, audience isolation, Ctrl+G/Ctrl+N keys, and recipient chooser agree with provider prompts', async () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  app.feed = [...exampleChat(), { kind: 'you / local', text: 'local question' }, { kind: 'local sample', text: 'local answer' }];
+  const cloud = chatPreview(app);
+  assert.equal(cloud.title, '@codex / chat context');
+  assert.match(cloud.description, /Skipping 2 local messages/);
+  assert.deepEqual(cloud.messages, exampleChat());
+  app.input = field('@gemini test that');
+  assert.equal(chatPreview(app).title, '@antigravity / chat context');
+  app.input = field('@local');
+  app.localModel = { model: 'sample' };
+  assert.deepEqual(chatPreview(app).messages, app.feed);
+  app.input = field('@onchain');
+  assert.deepEqual(chatPreview(app).messages, []);
+  app.input = field('draft');
+  app.feed = Array.from({ length: 21 }, (_, i) => ({ kind: 'codex', text: 'turn-' + i + '!' }));
+  assert.deepEqual(chatPreview(app).messages, app.feed.slice(1));
+  app.feed.push({ kind: 'claude code', text: 'start ' + 'x'.repeat(5000) + ' end' });
+  const preview = chatPreview(app).messages;
+  const prompt = buildTurnPrompt('draft', app.feed);
+  assert.equal(preview.length, 20);
+  assert.match(preview.at(-1).text, /^start .*\n\[\.\.\.\]\n.* end$/);
+  assert.ok(prompt.includes(preview.map(m => '[' + m.kind + ']\n' + m.text).join('\n\n')));
+  assert.doesNotMatch(prompt, /turn-0!|turn-1!/);
+  assert.equal(prompt.split('draft').length, 2);
+
+  const keys = [];
+  const decoder = readKeys(k => keys.push(k.name));
+  decoder.feed(Buffer.from('\x07\x0e'));
+  decoder.stop();
+  assert.deepEqual(keys, ['context', 'newchat']);
+
+  const demo = demoWorkspace();
+  demo.feed = exampleChat();
+  demo.input = field('keep this draft');
+  const log = [];
+  const a = createActions(demo, {
+    client: {}, notify(msg) { log.push(msg); }, previewChat() { log.push('preview'); },
+    confirm(title) { log.push(title); return false; }, clearFeed() { assert.fail('unexpected clear'); }
+  });
+  await a.submit('/chat');
+  await a.submit('/new');
+  assert.deepEqual(log, ['preview', 'new chat']);
+  demo.runs.set('codex', new AbortController());
+  for (const cmd of ['/clear', '/new']) {
+    await a.submit(cmd);
+    assert.match(log.at(-1), /wait for it to finish/);
+  }
+  assert.deepEqual(demo.feed, exampleChat());
+  assert.equal(demo.input.text, 'keep this draft');
+
+  const viewApp = demoWorkspace();
+  viewApp.feed = exampleChat();
+  viewApp.showOverview = false;
+  viewApp.input = field('@');
+  const choices = jumpList(viewApp);
+  const names = choices.map(c => c.label);
+  viewApp.match = choices.findIndex(c => c.agent === 'claude');
+  assert.equal(promptRoute(viewApp), 'claude code');
+  assert.equal(chatPreview(viewApp, choices[viewApp.match]).title, '@claude / chat context');
+  const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  const picker = plain(frame(viewApp, t, 100, 24).join('\n'));
+  assert.match(picker, /who replies next/);
+  assert.match(picker, /4 messages.*@claude/);
+  viewApp.activeAgent = 'claude';
+  assert.deepEqual(jumpList(viewApp).map(c => c.label), names);
+  viewApp.input = field('');
+  const thread = plain(frame(viewApp, t, 100, 24).join('\n'));
+  assert.match(thread, /you .*@claude.*Design a tip jar/);
+  assert.match(thread, /@codex.*Both tests passed/);
+  assert.match(thread, /shared chat.*4 messages.*@claude.*ctrl\+g/);
 });

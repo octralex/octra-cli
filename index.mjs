@@ -1,4 +1,5 @@
 export { AgentCloudClient, CHAT_SESSION_SLOT, isLocalOnlyContext, isLocalOnlyHandoff, LOCAL_ONLY_TAG, splitUtf8ByByteBudget } from './lib/client.mjs';
+export { chatAuthor, chatExcerpt, chatHandle, chatPreview, chatTarget, exampleChat, formatRecentChatBlock, isLocalChatEntry } from './lib/chat.mjs';
 export {
   b58Decode,
   b58Encode,

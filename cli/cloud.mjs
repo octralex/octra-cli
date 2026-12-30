@@ -46,7 +46,7 @@ const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
-  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'yes', 'propose'
+  'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'chat', 'yes', 'propose'
 ]);
 
 function parseArgs(argv) {
@@ -188,7 +188,7 @@ async function main() {
   }
   if (cmd === 'demo' || opts.demo) {
     const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    await startInteractiveShell({ demo: true, forceRepl, version });
+    await startInteractiveShell({ demo: true, showChat: Boolean(opts.chat), forceRepl, version });
     return;
   }
   if (cmd === 'privacy') {

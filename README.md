@@ -8,6 +8,8 @@ From this checkout, run `node cli/cloud.mjs demo`. With the CLI installed, run `
 
 The preview opens a sample workspace without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **2** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
 
+Try `octra demo --chat` to see Claude design a Circle and Codex continue the same task in the shared chat thread. Press **Ctrl+G** to inspect what a new message would carry forward.
+
 ## Install and open
 
 ```sh
@@ -37,7 +39,8 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `/model` | Switch models across ALL providers (fastest lowest-tier models enabled by default; Octra Private Onchain marked coming soon) |
 | `/local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
 | `@local`, `@claude`, `@codex`, `@<custom> <prompt>` | Switch active chat recipient or send a prompt. Cloud agents share recent chat, memory and handoffs; `@local` stays isolated |
-| `/clear` or `/new` | Clear shared chat context via a Circle boundary tx so all agents and devices start fresh |
+| `Ctrl+G` or `/chat` | Preview the exact chat excerpt for the next agent without sending or losing your draft |
+| `Ctrl+N`, `/clear` or `/new` | Clear shared chat context via a confirmed Circle boundary tx (`chat/session`) so all agents and devices start fresh |
 | `/handoffs new`, `4 handoffs` | Create, save & run now, claim, checkpoint and complete tasks (`open -> claimed -> done`) |
 | `/cron` | Schedule autonomous handoff sweepers, install local crontab, or export VPS / Cloud Routine guides |
 | `3 agents` -> `n` (`add your own (advanced)`) | Register any custom CLI or OpenAI-compatible harness + copyable self-setup init prompt |

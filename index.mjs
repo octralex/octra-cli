@@ -171,6 +171,7 @@ export {
   setupStatePath
 } from './lib/setup-state.mjs';
 export { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from './lib/playbook.mjs';
+export { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS } from './lib/octra-docs.mjs';
 export { formatOctRaw, NETWORKS, parseOctRaw, resolveNetwork } from './lib/networks.mjs';
 export { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from './lib/rpc.mjs';
 export {

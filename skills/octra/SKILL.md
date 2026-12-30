@@ -49,15 +49,29 @@ node __CLOUD_CLI__ handoff new --from kimi --to claude --title "<title>" --summa
 Inspect encrypted secrets metadata, built-in `octra` and external chain wallets, and read-only cross-chain RPC calls (never reveals owner-only private keys):
 
 ```bash
+node __CLOUD_CLI__ docs
 node __CLOUD_CLI__ secret ls
 node __CLOUD_CLI__ wallet ls
 node __CLOUD_CLI__ wallet balance octra
 node __CLOUD_CLI__ wallet balance <name>
 node __CLOUD_CLI__ wallet history <name> [--limit 10]
 node __CLOUD_CLI__ wallet tokens <name> [--tokens 0x...,0x...]
-node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra> --method <rpc_method> --params '[...]'
+node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> --method <rpc_method> --params '[...]'
 node __CLOUD_CLI__ model show
 node __CLOUD_CLI__ compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --params '[...]' --propose --agent kimi
 ```
+
+## Octra Protocol & Bridge Reference
+
+- Official docs: `https://docs.octra.org/` | Bridge: `https://bridge.octra.org/` | Explorer: `https://octrascan.io` (mainnet), `https://devnet.octrascan.io` (devnet)
+- Mainnet RPC: `https://octra.network/rpc` (`octra-mainnet`) | Devnet RPC: `https://devnet.octrascan.io/rpc` (`octra-devnet-9871-cluster`)
+- Units: `1 OCT = 1,000,000 OU` (6 decimals). Addresses & Circle IDs are 47-char `oct...`.
+- Octra <-> Ethereum bridge (mainnet only, chain ID 1):
+  - Ethereum `wOCT` (ERC-20, 6 decimals): `0x4647e1fE715c9e23959022C2416C71867F5a6E80`
+  - Ethereum bridge contract: `0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE` (`burnToOctra(string octraRecipient, uint256 amount)` for `wOCT -> OCT`)
+  - Octra bridge vault (AML program): `oct5MrNfjiXFNRDLwsodn8Zm9hDKNGAYt3eQDCQ52bSpCHq`
+  - `OCT -> wOCT` locks OCT in the mainnet vault, waits for relayer header/proof, then claims on Ethereum (`https://bridge.octra.org/`).
+  - `wOCT -> OCT` burns `wOCT` on Ethereum mainnet and releases OCT on Octra mainnet (`https://docs.octra.org/oct-docs/bridging/`).
+- Run `node __CLOUD_CLI__ docs` for the full offline protocol, privacy/PVAC, Circle, AML, and JSON-RPC reference.
 
 Always identify yourself with `--agent kimi` (or `--from kimi`) so attribution stays clear across agent lanes.

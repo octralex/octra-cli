@@ -457,10 +457,18 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   const bWithPb = buildCloudBriefing({
     circleId: generateWallet().address,
     agentId: 'claude',
+    networkId: 'mainnet',
     contexts: [{ cid: 1, rev: 1, slot: AGENTS_PLAYBOOK_SLOT, title: 'AGENTS.md', body: 'CUSTOM PLAYBOOK' }]
   });
   assert.match(bWithPb, /CUSTOM PLAYBOOK/);
   assert.doesNotMatch(bWithPb, /## 1\. Workspace & Network/);
+  assert.match(bWithPb, /## octra protocol & docs reference/);
+  assert.match(bWithPb, /https:\/\/bridge\.octra\.org\//);
+  assert.match(bWithPb, /0x4647e1fE715c9e23959022C2416C71867F5a6E80/);
+  assert.match(bWithPb, /0xE7eD69b852fd2a1406080B26A37e8E04e7dA4caE/);
+  assert.match(bWithPb, /oct5MrNfjiXFNRDLwsodn8Zm9hDKNGAYt3eQDCQ52bSpCHq/);
+  assert.match(bWithPb, /https:\/\/docs\.octra\.org\/oct-docs\/bridging\//);
+  assert.match(bWithPb, /burnToOctra/);
 
   const longReply = 'START ' + 'x'.repeat(3500) + ' Want me to pull it up here?';
   const tp = buildTurnPrompt('yes', [

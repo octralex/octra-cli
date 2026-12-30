@@ -1855,6 +1855,7 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
   ]);
   const stray = text => {
     const stripped = plain(text)
+      .replace(/`[^`]+`/g, '')
       .replace(/\boct[0-9A-Za-z…]{5,}/g, '')
       .replace(/\b0x[0-9a-fA-F]+\b/g, '')
       .replace(/\bSo1ana[0-9A-Za-z…]+\b/g, '')
@@ -1866,7 +1867,7 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
     return [...new Set(hits.filter(w => !acronyms.has(w)))];
   };
   const t = theme({ NO_COLOR: '1' }, true, true);
-  const app = demoWorkspace('0.6.1');
+  const app = demoWorkspace('0.6.2');
   app.feed = exampleChat();
   for (const tab of sections) {
     app.tab = tab;
@@ -1879,13 +1880,38 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
   app.showOverview = true;
   app.feed = [];
   assert.deepEqual(stray(frame(app, t, 155, 38).join('\n')), [], 'empty desktop');
-  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.1', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
-  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.1', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.2', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.2', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
   const cp = chatPreview(app);
   assert.deepEqual(stray([cp.title, cp.description, ...cp.fields.flat()].join(' ')), [], 'chat preview');
-  for (const args of [['help'], ['help', 'all'], ['privacy']]) {
+  for (const args of [['help'], ['help', 'all'], ['privacy'], ['docs']]) {
     const res = spawnSync(process.execPath, [cli, ...args], { env: { HOME: home, OCTRA_HOME: home, TERM: 'dumb', PATH: '' }, encoding: 'utf8', timeout: 5000 });
     assert.equal(res.status, 0, res.stderr);
     assert.deepEqual(stray(res.stdout), [], args.join(' '));
+  }
+});
+
+test('home desktop fills full terminal consistently with other tabs and wallets fields stay aligned inline', () => {
+  const t = theme({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }, true, true);
+  const app = demoWorkspace('0.6.2');
+  app.feed = exampleChat();
+  for (const [w, h] of [[155, 38], [245, 70]]) {
+    app.tab = 'home';
+    app.showOverview = true;
+    const homeRows = frame(app, t, w, h).map(plain);
+    app.tab = 'wallets';
+    const walletRows = frame(app, t, w, h).map(plain);
+    const homeTopY = homeRows.findIndex(r => r.includes('octra cli'));
+    const walletTopY = walletRows.findIndex(r => r.includes('octra cli'));
+    assert.equal(homeTopY, walletTopY, 'top bar row matches at ' + w + 'x' + h);
+    assert.equal(homeRows[homeTopY].indexOf('○ octra cli'), walletRows[walletTopY].indexOf('○ octra cli'), 'left margin matches at ' + w + 'x' + h);
+    const homeFooterY = homeRows.findLastIndex(r => r.trim().length > 0);
+    const walletFooterY = walletRows.findLastIndex(r => r.trim().length > 0);
+    assert.equal(homeFooterY, walletFooterY, 'footer row matches at ' + w + 'x' + h);
+    const pubRow = walletRows.find(r => r.includes('public balance'));
+    assert.ok(pubRow && /public balance\s+38\.24 OCT/.test(pubRow), 'public balance inline at ' + w + 'x' + h);
+    const encRow = walletRows.find(r => r.includes('encrypted') && r.includes('0 OCT'));
+    assert.ok(encRow, 'encrypted balance inline at ' + w + 'x' + h);
+    assert.equal(pubRow.indexOf('38.24 OCT'), encRow.indexOf('0 OCT'), 'wallet values align on same column at ' + w + 'x' + h);
   }
 });

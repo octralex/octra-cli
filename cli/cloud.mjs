@@ -21,6 +21,7 @@ import { getAgentModel, PROVIDER_MODELS, saveAgentModel } from '../lib/models.mj
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { pvacRequirementMessage } from '../lib/octra-privacy.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
+import { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS } from '../lib/octra-docs.mjs';
 import {
   buildRecoveryRecord,
   defaultRecoveryPath,
@@ -205,6 +206,13 @@ async function main() {
   if (cmd === 'demo' || opts.demo) {
     const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
     await startInteractiveShell({ demo: true, showChat: Boolean(opts.chat), forceRepl, version });
+    return;
+  }
+  if (cmd === 'docs') {
+    const netId = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || 'mainnet'));
+    const text = buildOctraDocsReference({ networkId: netId, rpcUrl: opts.rpc || '' });
+    if (opts.json) printOut({ network: netId, bridge: OCTRA_BRIDGE_CONTRACTS, urls: OCTRA_DOCS_URLS, reference: text }, true);
+    else console.log(text);
     return;
   }
   if (cmd === 'privacy') {

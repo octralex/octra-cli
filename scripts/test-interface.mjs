@@ -1601,3 +1601,54 @@ test('routine schedules accept ranges and reject out-of-range times and zero ste
     assert.throws(() => validateCronExpr(spec), undefined, spec);
   }
 });
+
+test('fresh routine state wins over a stale manual run and control records stay out of notes', async () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  const job = { id: 'summary', name: 'Summary', task: 'list open work', agent: 'codex', schedule: '0 9 * * 1-5', enabled: true };
+  const schedule = { slot: 'routines/schedule', rev: 2, body: JSON.stringify({ routines: [{ ...job, enabled: false }] }) };
+  const notices = [];
+  app.routines = [job];
+  let launched = false;
+  const actions = createActions(app, {
+    client: {
+      async getStatus() { return app.status; },
+      async getContext() { return schedule; },
+      async listContexts() {
+        return { contexts: [schedule, { slot: 'chat/session', body: '{}' }, { slot: 'work', title: 'Project' }] };
+      },
+      async listSecrets() { return { secrets: [] }; },
+      async listHandoffs() { return { handoffs: [] }; },
+      primaryOctraWalletMeta() { return app.wallets[0]; }
+    },
+    launch: async () => { launched = true; return { code: 0 }; },
+    draw() {}, busy() {}, open() {}, feed() {}, notify(msg) { notices.push(msg); }
+  });
+  await actions.submit('/cron run summary');
+  assert.equal(launched, false);
+  assert.match(notices.at(-1), /paused/);
+  await actions.refresh(false, false);
+  assert.equal(app.routines[0].enabled, false);
+  assert.deepEqual(app.memory.map(o => o.slot), ['work']);
+});
+
+test('run receipts preserve unrelated updates and skip an edited task', async () => {
+  const { recordRoutineResult, saveRoutines } = await import('../lib/routines.mjs');
+  const job = { id: 'review', name: 'Review', agent: 'codex', task: 'test roles', schedule: '0 9 * * *' };
+  let latest = [{ ...job, enabled: false }, { ...job, id: 'other' }];
+  const writes = [];
+  const client = {
+    async getContext() { return { rev: 7, body: JSON.stringify({ routines: latest }) }; },
+    async putContext(o) { writes.push(o); return { ok: true }; }
+  };
+  const next = await recordRoutineResult(client, job, 'error', 'owner');
+  assert.equal(writes[0].expectedRev, 7);
+  assert.equal(next[0].enabled, false);
+  assert.equal(next[0].last_status, 'error');
+  assert.equal(next[1].id, 'other');
+  latest = [{ ...job, task: 'new work' }];
+  await assert.rejects(recordRoutineResult(client, job, 'ok', 'owner'), /changed/);
+  assert.equal(writes.length, 1);
+  client.putContext = async () => ({ ok: false });
+  await assert.rejects(saveRoutines(client, latest, 7), /did not confirm/);
+});

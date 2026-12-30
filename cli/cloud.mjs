@@ -20,7 +20,7 @@ import { getAgentModel, PROVIDER_MODELS, saveAgentModel } from '../lib/models.mj
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { pvacRequirementMessage } from '../lib/octra-privacy.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
-import { buildCloudRoutineGuide, createRoutineRecord, installLocalCrontab, loadRoutines, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
+import { buildCloudRoutineGuide, createRoutineRecord, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
 import { normalizePrivacyClass, Rpc, Signer } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
@@ -868,13 +868,21 @@ async function main() {
       }
       const prompt = '[Routine: ' + job.name + '] ' + job.task;
       const custom = loadCustomAgents().find(c => c.id === job.agent && c.type === 'openai');
-      const res = job.agent === 'local' || custom
-        ? await endpointTurn(custom, { prompt }, activeSock ? null : client)
-        : await launchAgent(job.agent, { client: activeSock ? null : client, sessionSock: activeSock ? activeSocketPath() : null,
-            prompt, printMode: true, cloudCliPath: __file });
-      const next = routines.map(r => r.id === job.id ? { ...r, last_run: new Date().toISOString(), last_status: res.code ? 'error' : 'ok' } : r);
-      await saveRoutines(client, next, rev, client.handle || 'owner').catch(() => {});
-      if (opts.json) printOut({ ok: !res.code, routine: job.id, ...res }, true);
+      let res, warning;
+      try {
+        res = job.agent === 'local' || custom
+          ? await endpointTurn(custom, { prompt }, activeSock ? null : client)
+          : await launchAgent(job.agent, { client: activeSock ? null : client, sessionSock: activeSock ? activeSocketPath() : null,
+              prompt, printMode: true, cloudCliPath: __file });
+      } finally {
+        try {
+          await recordRoutineResult(client, job, res && !res.code ? 'ok' : 'error', client.handle || 'owner');
+        } catch (err) {
+          warning = 'Run status was not saved. ' + err.message;
+          if (!opts.json || !res) console.error(warning);
+        }
+      }
+      if (opts.json) printOut({ ok: !res.code, routine: job.id, ...res, warning }, true);
       else console.log(res.stdout || res.stderr || '');
       if (res.code) process.exitCode = res.code;
       return;

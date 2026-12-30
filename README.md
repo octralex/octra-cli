@@ -43,6 +43,8 @@ Use `/handoffs new` to assign a task, describe the result you expect and link a 
 
 Use `/cron` to save a routine to the Circle. Running it on a schedule requires a separate runner with access to the workspace and agent. Export the instructions for an always-on host. Saving a schedule alone does not start a runner.
 
+Open `/cron` to see a routine's ID, enabled state and last result. Use `octra cron ls` in the shell to find the ID for `octra cron run <id>` or `octra cron export <id>`. A paused routine skips new runs. A successful run means the agent returned successfully. Check the handoff separately for proof of the work. If the status could not be saved, check the output before running the task again.
+
 ## Inside the workspace
 
 | Control | What it does |

@@ -29,6 +29,11 @@ import { Rpc, Signer } from '../lib/rpc.mjs';
 import { loadLocalConfig, pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { runSetupWizard } from '../lib/wizard.mjs';
 
+const TEST_E2E_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-e2e-suite-'));
+process.env.OCTRA_HOME = TEST_E2E_HOME;
+process.env.OCTRA_CLOUD_HOME = TEST_E2E_HOME;
+process.on('exit', () => { try { fs.rmSync(TEST_E2E_HOME, { recursive: true, force: true }); } catch {} });
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WASM_BYTES = fs.readFileSync(path.join(ROOT, 'dist', 'agent-cloud.wasm'));
 const WASM_MOD = new WebAssembly.Module(WASM_BYTES);

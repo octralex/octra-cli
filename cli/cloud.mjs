@@ -10,7 +10,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizeFolderGrant } from '../lib/access.mjs';
 import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
-import { AgentCloudClient, LOCAL_ONLY_TAG } from '../lib/client.mjs';
+import { AgentCloudClient, isChatSyncSlot, LOCAL_ONLY_TAG } from '../lib/client.mjs';
+import {
+  clearChatSyncLocalFiles,
+  createChatSyncEngine,
+  DEFAULT_CHAT_SYNC_CAP_OU,
+  loadChatSyncPolicy,
+  markCliLocalClear,
+  saveChatSyncPolicy
+} from '../lib/chat-sync.mjs';
 import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
 import { buildCustomAgentInitPrompt, inspectCustomAgent, loadCustomAgents, removeCustomAgent, saveCustomAgent } from '../lib/custom-agents.mjs';
@@ -60,7 +68,7 @@ const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
 
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
-  'allow-local-tools', 'original', 'expand-once', 'history',
+  'allow-local-tools', 'original', 'expand-once', 'history', 'retry-unknown',
   'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
   'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'chat', 'yes', 'propose'
 ]);
@@ -1011,10 +1019,155 @@ async function main() {
   }
 
   if (cmd === 'clear') {
-    const { circleId } = resolveTarget(opts);
-    if (circleId) clearChatHistory(circleId);
+    const { cfg, network, circleId } = resolveTarget(opts);
+    const owner = activeSock?.address || (cfg.circle_id === circleId ? cfg.owner || '' : '');
+    if (circleId) {
+      clearChatHistory(circleId);
+      markCliLocalClear({ network, circleId, owner });
+    }
     printOut({ ok: true, scope: 'device-local', cost_oct: '0', circle_id: circleId || null, note: 'local chat cleared (0 OCT). use "octra reset-devices" to write a cross-device circle reset marker.' }, true);
     return;
+  }
+
+  if (cmd === 'chat') {
+    const sub = pos[1] || 'sync';
+    if (sub !== 'sync') throw new Error('usage: octra chat sync [status|enable|pause|resume|off|memory-only|cap <oct>|now]');
+    const action = (pos[2] || 'status').toLowerCase();
+    const { cfg, network, circleId } = resolveTarget(opts);
+    if (!CIRCLE_RE.test(circleId)) {
+      throw new Error('no circle configured (run "octra init" or "octra join --circle <oct...>")');
+    }
+    const owner = activeSock?.address || (cfg.circle_id === circleId ? cfg.owner || '' : '');
+    const scope = { network, circleId, owner };
+    let pol = loadChatSyncPolicy(scope);
+    const parseCapOu = (val) => {
+      const oct = Number(val);
+      if (!Number.isFinite(oct) || oct < 0.001) throw new Error('cap must be at least 0.001 OCT');
+      return Math.round(oct * 1000000);
+    };
+
+    if (action === 'status') {
+      printOut({
+        chat_sync: true,
+        network,
+        circle_id: circleId,
+        mode: pol.mode,
+        paused: pol.paused,
+        pause_reason: pol.pause_reason || '',
+        max_budget_ou: pol.max_budget_ou,
+        spent_ou: pol.spent_ou,
+        remaining_budget_ou: Math.max(0, pol.max_budget_ou - pol.spent_ou),
+        consented_at: pol.consented_at
+      }, true);
+      return;
+    }
+
+    if (action === 'enable' || action === 'on') {
+      const capOu = opts.cap != null ? parseCapOu(opts.cap) : (pol.max_budget_ou || DEFAULT_CHAT_SYNC_CAP_OU);
+      if (!opts.yes) {
+        if (!process.stdin.isTTY) {
+          throw new Error('pass --yes to confirm encrypted onchain chat sync and spending cap');
+        }
+        process.stderr.write('\n  encrypted circle chat sync\n');
+        process.stderr.write('  - future eligible prompts and replies encrypt with AES-256-GCM before onchain write.\n');
+        process.stderr.write('  - timing, ciphertext size and tx count are public onchain; old tx history is immutable.\n');
+        process.stderr.write('  - cloud providers still see messages sent to them. @local, local-only, /dir file turns, paths, credentials and errors never sync.\n');
+        process.stderr.write('  - existing device-only history is not backfilled automatically.\n');
+        process.stderr.write(`  - spending cap: ${(capOu / 1e6).toFixed(6).replace(/\.?0+$/, '')} OCT (${capOu} OU).\n\n`);
+        const rl = createInterface({ input: process.stdin, output: process.stderr });
+        const ans = (await rl.question('  enable encrypted circle sync? [y/N] ')).trim().toLowerCase();
+        rl.close();
+        if (ans !== 'y' && ans !== 'yes') {
+          printOut({ ok: false, cancelled: true, mode: pol.mode }, true);
+          return;
+        }
+      }
+      pol.mode = 'sync';
+      pol.consented_at = pol.consented_at || new Date().toISOString();
+      pol.max_budget_ou = capOu;
+      pol.paused = false;
+      pol.pause_reason = '';
+      pol = saveChatSyncPolicy(scope, pol);
+      clearChatHistory(circleId);
+      printOut({
+        chat_sync: true,
+        ok: true,
+        mode: pol.mode,
+        max_budget_ou: pol.max_budget_ou,
+        spent_ou: pol.spent_ou,
+        remaining_budget_ou: Math.max(0, pol.max_budget_ou - pol.spent_ou),
+        note: 'encrypted circle sync enabled for future eligible turns. plaintext device chat file cleared.'
+      }, true);
+      return;
+    }
+
+    if (action === 'pause') {
+      pol.paused = true;
+      pol.pause_reason = 'paused by user';
+      pol = saveChatSyncPolicy(scope, pol);
+      printOut({ chat_sync: true, ok: true, mode: pol.mode, paused: true }, true);
+      return;
+    }
+
+    if (action === 'resume') {
+      pol.paused = false;
+      pol.pause_reason = '';
+      pol = saveChatSyncPolicy(scope, pol);
+      printOut({ chat_sync: true, ok: true, mode: pol.mode, paused: false, retry_unknown: Boolean(opts['retry-unknown']) }, true);
+      return;
+    }
+
+    if (action === 'off' || action === 'device') {
+      pol.mode = 'device';
+      pol.paused = false;
+      pol.pause_reason = '';
+      pol = saveChatSyncPolicy(scope, pol);
+      printOut({ chat_sync: true, ok: true, mode: pol.mode, note: 'chat stays on this device only (0 OCT).' }, true);
+      return;
+    }
+
+    if (action === 'memory-only') {
+      pol.mode = 'memory-only';
+      pol.paused = false;
+      pol.pause_reason = '';
+      pol = saveChatSyncPolicy(scope, pol);
+      clearChatHistory(circleId);
+      clearChatSyncLocalFiles(scope);
+      printOut({ chat_sync: true, ok: true, mode: pol.mode, note: 'memory-only chat enabled; local chat files removed.' }, true);
+      return;
+    }
+
+    if (action === 'cap') {
+      const val = pos[3] ?? opts.cap;
+      if (!val) throw new Error('usage: octra chat sync cap <oct>');
+      pol.max_budget_ou = parseCapOu(val);
+      pol = saveChatSyncPolicy(scope, pol);
+      printOut({
+        chat_sync: true,
+        ok: true,
+        mode: pol.mode,
+        max_budget_ou: pol.max_budget_ou,
+        spent_ou: pol.spent_ou,
+        remaining_budget_ou: Math.max(0, pol.max_budget_ou - pol.spent_ou)
+      }, true);
+      return;
+    }
+
+    if (action === 'now') {
+      const client = await getUnlockedClient(opts);
+      const engine = createChatSyncEngine({ client, network });
+      try {
+        if (opts['retry-unknown']) engine.resume({ retryUnknown: true });
+        await engine.pull();
+        const status = await engine.flush();
+        printOut({ chat_sync: true, ok: true, ...status }, true);
+      } finally {
+        engine.stop();
+      }
+      return;
+    }
+
+    throw new Error(`unknown chat sync subcommand: ${action}`);
   }
 
   if (cmd === 'reset-devices') {
@@ -1255,8 +1408,10 @@ async function main() {
     if (sub === 'get' || sub === 'show') {
       const slot = pos[2];
       if (!slot) throw new Error('usage: octra ctx get <slot|cid>');
+      if (isChatSyncSlot(slot)) throw new Error('chat sync slots are managed by /chat sync');
       const res = await callOp('ctx_get', { slot }, (c) => c.getContext(slot));
       if (!res) { printOut(null, true); process.exitCode = 1; return; }
+      if (isChatSyncSlot(res.slot)) throw new Error('chat sync slots are managed by /chat sync');
       if (opts.raw) { process.stdout.write(res.body + '\n'); return; }
       printOut(res, true);
       return;
@@ -1264,6 +1419,7 @@ async function main() {
     if (sub === 'put') {
       const slot = pos[2];
       if (!slot) throw new Error('usage: octra ctx put <slot> (--body "..." | --file <path>)');
+      if (isChatSyncSlot(slot)) throw new Error('chat sync slots are managed by /chat sync');
       const body = opts.file ? fs.readFileSync(opts.file, 'utf8') : (opts.body ?? '');
       if (!body) throw new Error('provide --body "..." or --file <path>');
       const rawTags = opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -1285,8 +1441,10 @@ async function main() {
     }
     if (sub === 'rm' || sub === 'archive') {
       const slot = pos[2];
+      if (isChatSyncSlot(slot)) throw new Error('chat sync slots are managed by /chat sync');
       const cur = await callOp('ctx_get', { slot }, (c) => c.getContext(slot));
       if (!cur) throw new Error(`context "${slot}" not found`);
+      if (isChatSyncSlot(cur.slot)) throw new Error('chat sync slots are managed by /chat sync');
       const params = { slot: cur.slot, title: cur.title, body: cur.body, archive: true, expectedRev: cur.rev, agent: opts.agent || 'cli' };
       const res = await callOp('ctx_put', params, (c) => c.putContext(params));
       printOut(res, true);

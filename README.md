@@ -23,16 +23,21 @@ Create or resume a workspace, restore from a recovery file or Circle ID + passwo
 
 Connect installed agents during setup or later under **3 agents**. Agents start in **Circle-only mode** by default (no local files or shell access). Unsupported adapters are blocked before dispatch until you switch to an enforced Circle-only agent (`Claude Code` or `@local`) or explicitly allow local tools. Use `/dir` to grant read-only access to one folder for 1 turn by default.
 
-## Shared chat, Make handoff, and Resume work
+## Shared chat, encrypted sync, Make handoff, and Resume work
 
-One thread, one recipient per message. Type `@` to choose the next speaker. Chat history is **device-local**: **Ctrl+N** or `/clear` clears this device instantly for **0 OCT** without sending a Circle transaction, keeping all Circle jobs, decisions, notes, and wallets intact. Use `/reset-devices` only when you explicitly want to write a paid cross-device reset marker (`chat/session`) to the Circle. You can also toggle memory-only chat mode inside `/clear`.
+One thread, one recipient per message. Type `@` to choose the next speaker. By default, chat history stays **this device** only (**0 OCT**). You can opt into **encrypted onchain group chat sync** anytime with `/chat sync` (or `octra chat sync enable --cap 0.05`) after reviewing privacy, immutability, provider visibility, exclusions, and a finite OCT spending cap.
+
+- **Instant local send:** Messages paint and dispatch to your chosen agent immediately without waiting for RPC, chain finality, or sync. Eligible turns coalesce in a background encrypted queue (encrypted at rest on disk with `0600` permissions, scoped by network, Circle ID, and owner) and sync asynchronously under a priority submit lock so wallet approvals and manual owner writes always go ahead of background chat sync.
+- **Strict exclusions:** Existing device-only history is never backfilled automatically. `@local` turns, `local-only` notes, `/dir` file-derived turns (and their replies), local file paths, credentials, signing payloads, errors, and drafts never leave your device for onchain chat sync.
+- **Reserved storage:** Synced threads use archived encrypted slots under `chat/sync/v1/...` (active generation head + immutable digest-addressed older pages, lazily loaded on scroll up and preserved across key rotation and linked-Circle rollover). They are hidden from generic notes, Git checkout, record search, MCP, and `octra ctx`.
+- **Two clears:** **Ctrl+N** or `/clear` (and `octra clear`) clears this device instantly for **0 OCT**, cancels any unsent queued turns, and records a local clear watermark so background pulls never refill the cleared messages (while keeping Circle jobs, notes, decisions, and wallets intact). `/reset-devices` (or `octra reset-devices`) writes an explicit paid `chat/session` marker to start a fresh chat generation across all devices. You can also choose **memory-only** mode so nothing is written to disk.
 
 ```text
 @claude Design a tip jar Circle. Who can withdraw?
 @codex Build that and test both roles.
 ```
 
-**Ctrl+G** (or `/chat`) previews both **what goes now** (recent chat messages + pinned notes) and **what tools can fetch later** (shared notes, handoffs, wallet metadata, agent-readable secrets, and permitted Circle writes), plus local access scope on this Mac.
+**Ctrl+G** (or `/chat`) previews both **what goes now** (recent chat messages + pinned notes) and **what tools can fetch later** (shared notes, handoffs, wallet metadata, agent-readable secrets, and permitted Circle writes), plus local access scope on this Mac. The `shared chat` header shows a single status badge (`this device`, `queued · N`, `syncing`, `synced`, or `paused`).
 
 ### From a good reply to a finished job
 
@@ -117,7 +122,8 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | `/model local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
 | `@local`, `@claude`, `@codex`, `@<custom> <prompt>` | Choose who replies or send a message with context |
 | `Ctrl+G` or `/chat` | Preview what goes now vs what tools can fetch later, plus local scope |
-| `Ctrl+N`, `/clear` or `/new` | Clear chat on this device instantly (0 OCT) or toggle memory-only chat |
+| `/chat sync` | Opt into or manage encrypted onchain group chat sync (mode, spending cap, pause/resume, load older pages) |
+| `Ctrl+N`, `/clear` or `/new` | Clear chat on this device instantly (0 OCT), cancel unsent queue, or toggle memory-only chat |
 | `/reset-devices` | Write an explicit paid cross-device reset marker (`chat/session`) to the Circle |
 | `/make`, `4 handoffs` | Turn a selected reply into an encrypted handoff (`Open -> Claimed -> Agent reported done -> Reviewed by you`) |
 | `/resume`, `/decision` | View last decision, active job, claimer, and evidence; append durable decisions to `memory/decisions` |
@@ -229,6 +235,10 @@ octra stealth
 octra claim
 octra clear
 octra reset-devices
+octra chat sync status
+octra chat sync enable --cap 0.05 --yes
+octra chat sync pause
+octra chat sync resume
 
 # Check or connect claude code, codex, kimi, and antigravity subscriptions
 octra subs

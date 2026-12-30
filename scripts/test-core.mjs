@@ -324,6 +324,10 @@ test('natural-language intent parser handles Octra, Circle, EVM, Solana, signing
 
 test('session daemon and 24-tool MCP server enforce secret policies, wallet opacity, intents, docs lookup, compute quotes, and approval queue', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-test-'));
+  const prevOctraHome = process.env.OCTRA_HOME;
+  const prevCloudHome = process.env.OCTRA_CLOUD_HOME;
+  process.env.OCTRA_HOME = tmpDir;
+  process.env.OCTRA_CLOUD_HOME = tmpDir;
   const sockPath = path.join(tmpDir, 'session.sock');
   const privHex = '0x' + '00'.repeat(31) + '01';
   const fakeClient = {
@@ -365,7 +369,7 @@ test('session daemon and 24-tool MCP server enforce secret policies, wallet opac
     assert.equal((await pingSession(sockPath)).unlocked, true);
 
     const mcp = spawn(process.execPath, [CLI_PATH, 'mcp-server'], {
-      env: { ...process.env, OCTRA_CLOUD_SOCK: sockPath },
+      env: { ...process.env, OCTRA_CLOUD_SOCK: sockPath, OCTRA_HOME: tmpDir, OCTRA_CLOUD_HOME: tmpDir },
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const responses = [];
@@ -432,6 +436,8 @@ test('session daemon and 24-tool MCP server enforce secret policies, wallet opac
     assert.equal(approved.proposal.result.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
     assert.equal((await pingSession(sockPath)).pending_approvals, 1);
   } finally {
+    if (prevOctraHome === undefined) delete process.env.OCTRA_HOME; else process.env.OCTRA_HOME = prevOctraHome;
+    if (prevCloudHome === undefined) delete process.env.OCTRA_CLOUD_HOME; else process.env.OCTRA_CLOUD_HOME = prevCloudHome;
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

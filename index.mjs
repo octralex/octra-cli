@@ -6,7 +6,47 @@ export {
   isSensitiveRootDir,
   normalizeFolderGrant
 } from './lib/access.mjs';
-export { AgentCloudClient, CHAT_SESSION_SLOT, isLocalOnlyContext, isLocalOnlyHandoff, LOCAL_ONLY_TAG, splitUtf8ByByteBudget } from './lib/client.mjs';
+export {
+  AgentCloudClient,
+  CHAT_SESSION_SLOT,
+  CHAT_SYNC_PREFIX,
+  CONTEXT_BLOB_CHUNK_BYTES,
+  INLINE_CONTEXT_BODY_LIMIT,
+  isChatSyncSlot,
+  isLocalOnlyContext,
+  isLocalOnlyHandoff,
+  LOCAL_ONLY_TAG,
+  MAX_INLINE_CONTEXT_CIPHERTEXT,
+  splitUtf8ByByteBudget
+} from './lib/client.mjs';
+export {
+  CHAT_SYNC_MODES,
+  CHAT_SYNC_POLICY_SCHEMA,
+  CHAT_SYNC_SCHEMA,
+  chatHeadSlot,
+  chatPageSlot,
+  chatSyncPolicyPath,
+  chatSyncScopeId,
+  chatSyncStorePath,
+  clearChatSyncLocalFiles,
+  containsSensitiveMaterial,
+  createChatSyncEngine,
+  decryptLocalState,
+  DEFAULT_CHAT_SYNC_CAP_OU,
+  deriveChatGeneration,
+  deriveLocalCacheKey,
+  encryptLocalState,
+  evaluateSyncEligibility,
+  feedEntryFromSyncMessage,
+  isValidChatPageSlot,
+  loadChatSyncPolicy,
+  makeSyncMessage,
+  markCliLocalClear,
+  mergeMessageLists,
+  saveChatSyncPolicy,
+  validateChatDoc,
+  wireMessage
+} from './lib/chat-sync.mjs';
 export { chatAuthor, chatExcerpt, chatHandle, chatPreview, chatTarget, exampleChat, formatRecentChatBlock, isLocalChatEntry } from './lib/chat.mjs';
 export {
   b58Decode,

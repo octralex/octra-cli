@@ -1867,7 +1867,7 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
     return [...new Set(hits.filter(w => !acronyms.has(w)))];
   };
   const t = theme({ NO_COLOR: '1' }, true, true);
-  const app = demoWorkspace('0.6.3');
+  const app = demoWorkspace('0.6.4');
   app.feed = exampleChat();
   for (const tab of sections) {
     app.tab = tab;
@@ -1880,8 +1880,8 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
   app.showOverview = true;
   app.feed = [];
   assert.deepEqual(stray(frame(app, t, 155, 38).join('\n')), [], 'empty desktop');
-  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.3', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
-  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.3', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'setup', choice: 0, version: '0.6.4', network: 'devnet', field: field() }, t, 100, 30).join('\n')), [], 'setup portal');
+  assert.deepEqual(stray(portalFrame({ mode: 'unlock', version: '0.6.4', network: 'mainnet', workspace: 'personal', circleId: 'oct2jeRiBV8mwNDPPUnfZCL9ZfQUVUFaJPQax9crboLYN3H', field: field() }, t, 100, 30).join('\n')), [], 'unlock portal');
   const cp = chatPreview(app);
   assert.deepEqual(stray([cp.title, cp.description, ...cp.fields.flat()].join(' ')), [], 'chat preview');
   for (const args of [['help'], ['help', 'all'], ['privacy'], ['docs']]) {
@@ -1893,7 +1893,7 @@ test('rendered interface chrome, help and privacy briefing stay lowercase except
 
 test('home desktop fills full terminal consistently with other tabs and wallets fields stay aligned inline', () => {
   const t = theme({ TERM: 'xterm-256color', COLORTERM: 'truecolor' }, true, true);
-  const app = demoWorkspace('0.6.3');
+  const app = demoWorkspace('0.6.4');
   app.feed = exampleChat();
   for (const [w, h] of [[155, 38], [245, 70]]) {
     app.tab = 'home';

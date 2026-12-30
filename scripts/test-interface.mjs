@@ -8,15 +8,16 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import { clean, createPainter, CURSOR, edit, field, fit, inputLine, inputRows, plain, readKeys, theme, width, wrap } from '../lib/terminal.mjs';
-import { executeIntent, findWallet, parseIntent, signatureReview } from '../lib/intents.mjs';
+import { executeIntent, findWallet, guidedSend, parseIntent, signatureReview, transferWallets } from '../lib/intents.mjs';
 import { formatDecimalUnits, parseDecimalUnits } from '../lib/chains.mjs';
-import { fetchExternalTokens, prepareChainTxProposal } from '../lib/wallets.mjs';
+import { fetchExternalTokens, fetchExternalTxHistory, prepareChainTxProposal } from '../lib/wallets.mjs';
+import { historyDetails, walletTransactions } from '../lib/history.mjs';
 import { AgentCloudClient } from '../lib/client.mjs';
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'octui-'));
 process.env.OCTRA_HOME = home;
 process.env.OCTRA_SOCK = path.join(home, 'ui.sock');
-const { createWorkspace, demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, promptRoute, relatedRequests, reviewFields, sections } = await import('../lib/workspace.mjs');
+const { createWorkspace, demoWorkspace, findItems, jumpList, nextAction, parseEnvValues, promptRoute, relatedRequests, reviewFields, sectionItems, sections } = await import('../lib/workspace.mjs');
 const { createActions } = await import('../lib/actions.mjs');
 const { frame } = await import('../lib/views.mjs');
 const { sessionCall, startSessionServer } = await import('../lib/session.mjs');
@@ -1025,10 +1026,16 @@ test('agent cycling, unstuck history, plain send routing, guided /send, and /rec
   assert.ok(rec.rows.some(([k, v]) => k === 'address' && v === app.wallets[0].address));
   assert.ok(rec.rows.some(([k, v]) => k === 'explorer' && v.includes('devnet.octrascan.io/address.html?addr=')));
 
+  const done = { ...app.approvals[0], id: 9, status: 'executed' };
+  app.approvals = [
+    { ...done, status: 'rejected', prepared: { to: 'rejected' } },
+    { ...done, status: 'pending', prepared: { to: 'pending' } },
+    { ...done, chain: 'octra', prepared: { to: 'mainnet' } }, done
+  ];
   await actions.submit('/send');
   const recMenu = pickedMenus.find(m => m.title.startsWith('send / recipient'));
   assert.ok(recMenu);
-  assert.ok(recMenu.options.some(o => o.value === 'octDemoStagingAddressForOfflinePreviewOnly'));
+  assert.deepEqual(recMenu.options.map(o => o.value), ['__custom__', 'octDemoStagingAddressForOfflinePreviewOnly']);
   assert.equal(preparedArgs.at(-1).to, 'octDemoStagingAddressForOfflinePreviewOnly');
   assert.equal(preparedArgs.at(-1).amount, '0.25');
 
@@ -1141,4 +1148,135 @@ test('add wallet puts import first, wallets show tx history inline and in menu, 
   const amtAsk = askLog.find(a => a.title.includes('amount'));
   assert.ok(amtAsk);
   assert.match(amtAsk.description, /vitalik\.eth -> 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045 \(ens\)/);
+});
+
+test('guided send preserves the active Circle and explicit wallet, unit and network', async () => {
+  const { wallets } = demoWorkspace();
+  wallets.push({ name: 'savings', chain: 'octra', has_signer: true });
+  const select = text => transferWallets(guidedSend(text).intent, wallets).map(w => w.name);
+  assert.deepEqual(select('1 OCT to iris'), ['octra']);
+  assert.deepEqual(select('1 OCT from savings to iris'), ['savings']);
+  assert.deepEqual(select('1 OCT on octra to iris'), ['savings']);
+  assert.deepEqual(select('0.1 ETH from studio on base to iris.eth'), ['studio']);
+  assert.throws(() => select('1 SOL from studio to iris.eth'), /studio is on base/);
+  assert.throws(() => select('0.1 ETH on sepolia to iris.eth'), /sepolia/);
+  assert.throws(() => select('0.1 ETH on sepolia from studio to iris.eth'), /sepolia/);
+  assert.throws(() => select('1 OCT to iris for lunch from savings tomorrow'), /place wallet routing/);
+  assert.throws(() => guidedSend('1 OCT to iris on'), /missing network/);
+  assert.throws(() => guidedSend('1 OCT to iris from'), /missing wallet/);
+  assert.deepEqual(select('1 OCT'), ['octra']);
+  assert.equal(guidedSend('1 OCT').to, undefined);
+  assert.equal(guidedSend('iris.sol').family, 'solana');
+  assert.equal(guidedSend('iris.eth 0.2').amount, '0.2');
+});
+
+test('named wallet commands do not substitute an unrelated address', async () => {
+  const app = createWorkspace({ primary: demoWorkspace().wallets[0] });
+  const calls = [];
+  const ui = { info: (...args) => calls.push(args), pick: () => assert.fail('unexpected picker') };
+  const a = createActions(app, ui);
+  for (const command of ['/receive', '/fund', '/history', '/txs']) {
+    await assert.rejects(a.submit(command + ' missing'), /not found/);
+  }
+  assert.equal(calls.length, 0);
+  await a.submit('/receive primary');
+  assert.equal(Object.fromEntries(calls[0][2]).address, app.wallets[0].address);
+});
+
+test('newer wallet history survives an older inline response and a later refresh', async () => {
+  const app = createWorkspace({ primary: demoWorkspace().wallets[0] });
+  let earlier;
+  const client = {
+    getWalletHistory: async (name, { limit }) => limit === 8
+      ? new Promise(resolve => { earlier = resolve; }) : { transactions: [{ hash: 'new' }] }
+  };
+  const a = createActions(app, { client, draw() {}, info() {}, busy() {} });
+  app.tab = 'wallets';
+  a.loadDetail();
+  await a.submit('/history octra');
+  earlier({ transactions: [{ hash: 'old' }] });
+  await delay(0);
+  assert.equal(app.txHistory.get('octra').transactions[0].hash, 'new');
+  app.txHistory.clear();
+  a.loadDetail();
+  app.txHistory.clear();
+  earlier({ transactions: [{ hash: 'stale' }] });
+  await delay(0);
+  assert.equal(app.txHistory.size, 0);
+});
+
+test('history deduplicates submitted receipts and distinguishes wallet addresses', () => {
+  const app = demoWorkspace();
+  const wallet = app.wallets[1];
+  const submitted = {
+    wallet: wallet.name, chain: wallet.chain, address: wallet.address, kind: 'tx', status: 'submitted',
+    prepared: { amount: '0.05', unit: 'ETH' }, result: { tx_hash: '0xAB' }
+  };
+  app.submitted.push(submitted, { ...submitted, address: 'former address', result: { tx_hash: 'other' } });
+  const out = walletTransactions(wallet, {}, app);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].status, 'submitted');
+  const indexed = { transactions: [{ hash: '0xab', status: 'confirmed' }] };
+  assert.deepEqual(walletTransactions(wallet, indexed, app), indexed.transactions);
+  assert.equal(historyDetails(wallet, indexed, app).filter(([label]) => label[0] === '#').length, 1);
+});
+
+test('the EVM history data model keeps wei precision', async () => {
+  const oldFetch = globalThis.fetch;
+  const address = '0x' + 'a'.repeat(40);
+  try {
+    globalThis.fetch = async () => ({ ok: true, async json() {
+      return { result: ['1', '1000000000000000001'].map(value => ({ value, to: address })) };
+    } });
+    const history = await fetchExternalTxHistory({ chain: 'evm', address });
+    assert.deepEqual(history.transactions.map(row => row.amount), ['0.000000000000000001', '1.000000000000000001']);
+  } finally { globalThis.fetch = oldFetch; }
+});
+
+test('Agents shows and stops a local prompt without repeating the current turn', async () => {
+  const localModel = { url: 'http://127.0.0.1:11434/v1', model: 'sample', max_tool_rounds: 0 };
+  const app = createWorkspace({ localModel, activeAgent: 'local' });
+  app.loading = false;
+  app.feed.push({ kind: 'local', text: 'previous reply' });
+  let turn;
+  const a = createActions(app, {
+    client: {}, draw() {}, notify() {}, open(tab) { app.tab = tab; },
+    feed(kind, text) { app.feed.push({ kind, text }); },
+    runLocal(args) {
+      turn = args;
+      return new Promise(resolve => args.signal.addEventListener('abort', () => resolve({ code: 0, stdout: 'late' })));
+    },
+    async pick(title, items) { return items.find(o => o?.value === 'stop')?.value; },
+    async confirm() { return true; }
+  });
+  assert.equal(nextAction(app).create, true);
+  await a.submit('new turn');
+  assert.deepEqual(turn.recentChat.map(o => o.text), ['previous reply']);
+  await a.submit('/agents');
+  app.cursor.agents = sectionItems(app).findIndex(o => o.id === 'local');
+  assert.ok(app.cursor.agents >= 0);
+  const page = plain(frame(app, theme({ NO_COLOR: '1' }, true, true), 79, 24).join('\n'));
+  assert.match(page, /tool rounds\s+0/);
+  assert.match(page, /stop this prompt/);
+  await a.activate();
+  assert.ok(turn.signal.aborted);
+  await delay(0);
+  assert.equal(app.runs.size, 0);
+  assert.equal(app.feed.at(-1).text, 'new turn');
+});
+
+test('home shows wallet shortcuts once and keeps the active recipient on narrow prompts', () => {
+  const app = demoWorkspace();
+  app.demo = false;
+  app.activeAgent = 'local';
+  app.localModel = { model: 'sample', url: 'http://127.0.0.1:11434/v1' };
+  const t = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
+  const home = plain(frame(app, t, 79, 24).join('\n'));
+  for (const cmd of ['/send', '/receive', '/history']) assert.equal(home.split(cmd).length, 2);
+  assert.match(home, /wallets.*latest.*agents/);
+  assert.equal(home.split('2.5 OCT').length, 2);
+  const wide = plain(frame(app, t, 131, 30).join('\n'));
+  assert.equal(wide.split('Release checklist').length, 2);
+  assert.match(plain(frame(app, t, 20, 7).join('\n')), /send 2\.5 OCT/);
+  assert.match(plain(frame(app, t, 26, 11).join('\n')), /local >/);
 });

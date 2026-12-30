@@ -75,6 +75,7 @@ import { LOCAL_ONLY_TAG, isLocalOnlyContext, isLocalOnlyHandoff } from '../lib/c
 import { executeTool } from '../lib/mcp.mjs';
 import {
   isLoopbackUrl,
+  localTaskOptions,
   probeLocalRuntimes,
   runLocalModelTurn,
   validateLocalModelConfig
@@ -782,7 +783,7 @@ test('local-only isolation keeps private notes, private handoffs, and local chat
   ], '', { includeLocal: true });
   assert.match(localTurn, /private local thought/);
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-local-iso-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-model-iso-'));
   const sockPath = path.join(tmpDir, 'session.sock');
   const contexts = [sharedCtx, privateCtx];
   const handoffs = [sharedHf, privateHf];
@@ -900,7 +901,7 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
   await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
   const { port } = mockServer.address();
   const baseUrl = `http://127.0.0.1:${port}/v1`;
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-local-run-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-model-run-'));
   const sockPath = path.join(tmpDir, 'session.sock');
   const fakeClient = {
     circleId: generateWallet().address,
@@ -950,6 +951,63 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
     await new Promise(resolve => mockServer.close(resolve));
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('the local model receives a selected handoff and only claims it when requested', async t => {
+  const config = { url: 'http://localhost:11434/v1', model: 'test', max_tool_rounds: 0 };
+  assert.throws(() => localTaskOptions({ handoff: true }), /handoff ID/);
+  assert.throws(() => localTaskOptions({ handoff: 0 }), /handoff ID/);
+  assert.throws(() => localTaskOptions({ claim: true }, ['hello']), /choose a handoff/);
+  const calls = [];
+  const client = {
+    async getHandoff(hid, notes) {
+      assert.equal(notes, true);
+      return hid === 3 ? { hid, title: 'Test task', to_agent: 'local', ctx_slots: ['notes'] } : null;
+    },
+    async getContext(slot) { return { slot, title: 'Linked memo', body: 'Compare both totals' }; },
+    async claimHandoff(...args) { calls.push(args); }
+  };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    requests.push(JSON.parse(options.body));
+    return Response.json({ choices: [{ message: { content: 'Reply' } }] });
+  });
+  const run = opts => runLocalModelTurn({ config, client, ...localTaskOptions(opts) });
+  await run({ handoff: '3' });
+  assert.equal(calls.length, 0);
+  assert.equal(requests[0].tools, undefined);
+  assert.match(requests[0].messages[0].content, /No tools are available/);
+  assert.doesNotMatch(requests[0].messages[0].content, /You have 23 native/);
+  assert.match(requests[0].messages[0].content, /Compare both totals/);
+  assert.match(requests[0].messages[1].content, /Work on handoff #3: Test task/);
+  await assert.rejects(run({ handoff: 2, claim: true }), /not found/);
+  await run({ handoff: 3, claim: true, prompt: 'Summarize' });
+  assert.deepEqual(calls, [[3, { agent: 'local' }]]);
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].messages[1].content, /Summarize/);
+});
+
+test('the final local reply uses tool results and reports incomplete calls', async t => {
+  const requests = [];
+  const tool_calls = [{ id: '1', function: { name: 'cloud_status', arguments: '{' } }];
+  const results = [{ tool_calls }, { content: '' }, { tool_calls }];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    requests.push(JSON.parse(options.body));
+    return Response.json({ choices: [{ message: results.shift() }] });
+  });
+  let actions = 0;
+  const config = { url: 'http://localhost:11434/v1', model: 'test', max_tool_rounds: 1 };
+  const executeToolFn = async () => { actions++; };
+  const result = await runLocalModelTurn({ config, executeToolFn, prompt: 'status' });
+  assert.equal(result.code, 1);
+  assert.match(result.stdout, /0 completed, 1 failed/);
+  assert.equal(requests[0].tools.length, 23);
+  assert.equal(requests[1].tools, undefined);
+  assert.equal(requests[1].messages.at(-1).role, 'tool');
+  assert.equal(result.tool_calls[0].ok, false);
+  config.max_tool_rounds = 0;
+  await assert.rejects(runLocalModelTurn({ config, executeToolFn, prompt: 'status' }), /last request was not run/);
+  assert.equal(actions, 0);
 });
 
 test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx history work cleanly', async () => {

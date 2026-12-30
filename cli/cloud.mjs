@@ -11,8 +11,8 @@ import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launc
 import { AgentCloudClient, LOCAL_ONLY_TAG } from '../lib/client.mjs';
 import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
 import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
-import { executeIntent, signatureReview, tryParseIntent } from '../lib/intents.mjs';
-import { parseLocalModelConfig, probeLocalRuntimes, runLocalModelTurn, validateLocalModelConfig } from '../lib/local-model.mjs';
+import { executeIntent, findWallet, signatureReview, tryParseIntent } from '../lib/intents.mjs';
+import { localTaskOptions, parseLocalModelConfig, probeLocalRuntimes, runLocalModelTurn, validateLocalModelConfig } from '../lib/local-model.mjs';
 import { startMcpServer } from '../lib/mcp.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
 import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
@@ -30,6 +30,7 @@ import {
   updateWorkspaceVault
 } from '../lib/session.mjs';
 import { promptUnlock, promptPassword, startInlineSpinner, startInteractiveShell } from '../lib/tui.mjs';
+import { explorerAddressUrl, normalizeChain } from '../lib/wallets.mjs';
 import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
@@ -638,6 +639,17 @@ async function main() {
   }
 
   if (cmd === 'receive' || cmd === 'fund') {
+    if (pos.length > 2) throw new Error('usage: octra receive [wallet]');
+    if (pos[1]) {
+      const { primary_wallet, wallets } = await callOp('wallet_list', {}, c => c.listWallets());
+      const w = findWallet([primary_wallet, ...wallets].filter(Boolean), pos[1]);
+      if (!w || w.locked || !w.address) throw new Error('wallet "' + pos[1] + '" not found or unavailable');
+      if (!w.is_primary) {
+        const ch = normalizeChain(w.chain);
+        printOut({ wallet: w.name, network: ch.id, unit: ch.unit, address: w.address, explorer: explorerAddressUrl(ch.id, w.address) }, true);
+        return;
+      }
+    }
     const { network, net } = resolveTarget(opts);
     const st = await callOp('status', {}, (c) => c.getStatus());
     const explorer = `${net.explorer_url}/address.html?addr=${st.address}`;
@@ -1288,18 +1300,17 @@ async function main() {
     if (agentId === 'local') {
       const localCfg = parseLocalModelConfig(loadLocalConfig().local_model);
       if (!localCfg) throw new Error('no local model configured (run "octra local set --model <name>" or "octra local detect")');
+      const task = localTaskOptions(opts, pos.slice(2));
       const client = await getUnlockedClient(opts);
-      const prompt = opts.prompt || pos.slice(2).join(' ');
-      if (!prompt) throw new Error('usage: octra run local --prompt "<text>"');
       const res = await runLocalModelTurn({
         config: localCfg,
         client,
-        prompt,
-        ctxSlots: opts.ctx ? String(opts.ctx).split(',').map((s) => s.trim()).filter(Boolean) : [],
+        ...task,
         sessionSock: activeSock ? activeSocketPath() : null
       });
       if (opts.json) printOut(res, true);
       else console.log(res.stdout);
+      if (res.code) process.exitCode = res.code;
       return;
     }
     if (!AGENT_IDS.includes(agentId)) throw new Error('usage: octra run <local|claude|codex|kimi|antigravity> [options]');

@@ -6,7 +6,7 @@ Run your agents, share notes and review wallet requests from one terminal. The C
 
 From this checkout, run `node cli/cloud.mjs demo`. With the CLI installed, run `octra demo`.
 
-The preview opens a sample workspace without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **5** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
+The preview opens a sample workspace without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **2** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
 
 ## Install and open
 
@@ -27,13 +27,14 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | --- | --- |
 | Enter on an empty prompt | Open the next request, handoff or suggested action |
 | Tab, Shift+Tab or 1 to 7 | Move between home, wallets, memory, handoffs, secrets, agents and approvals |
-| Up/down on first screen, Left/Right when empty, or Option+Up/Down | Cycle between connected agents (`local`, Claude Code, Codex, Kimi, Antigravity, `onchain`) without typing `@agent` |
+| Up/Down before your first message, Left/Right on an empty prompt, or Option/Shift+Up/Down | Switch agents. Option or Shift keeps a draft in place. |
 | Up/down after sending messages | Cycle cleanly through previous messages without changing the active agent |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
 | `/` | Browse Octra commands (`/send`, `/receive`, `/balances`, `/local`, `/secret`, `/sign`, `/approve`). Use Tab to complete |
-| `/send`, `/receive` | Guided transfer with recipient/amount suggestions, or view your address and ways to fund OCT |
-| `/local` | Connect a private local model (Ollama, LM Studio, llama.cpp / MLX) with zero cloud visibility and `local-only` isolation |
-| `@local`, `@claude` or `@codex <prompt>` | Switch active chat recipient (follow-ups stay with that agent until switched; plain prompts never hijack into local regexes) |
+| `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit. |
+| `/history [wallet]` | Inspect recent activity, transaction IDs and explorer links. |
+| `/local` | Find a model on this machine or configure an OpenAI-compatible endpoint. |
+| `@local`, `@claude` or `@codex <prompt>` | Choose the recipient for this message and subsequent messages in this Circle. |
 | `/agent` | Choose an active agent (including `local` and `onchain` for Resource Compute) |
 | `/compute`, `/model` | Run a Resource Compute job or configure an onchain model Circle |
 | `/playbook` | View or sync the pinned `agents.md` playbook shared with every agent |
@@ -48,9 +49,23 @@ Connect installed agents during setup or later under **agents**. Claude Code, Co
 | `/lock` | End the matching local agent session and quit |
 | Ctrl+C | Leave the interface. An existing local agent session can stay open |
 
-Plain prompts on home go straight to your active agent (so you can ask Claude, Codex or `@local` to prepare transfers, handoffs or notes naturally). Use `/send`, `/receive`, `/balances`, `/sign` and `/secret` for direct Octra commands. Open **agents** to stop a running prompt. Stopping a prompt does not undo any actions already taken.
+Plain text on Home goes to the active agent. For example, `send 1 OCT to iris` asks your agent, while `/send 1 OCT to iris` opens Octra's review. Use **6 Agents** to stop a running prompt. Completed actions remain in the workspace.
 
 Use `octra help` for the command map, `octra help wallet` for a topic or `octra help all` for the full list. Piped commands that return structured data keep JSON output. Use `--json` for the same format in a terminal.
+
+### Local models
+
+Start Ollama, LM Studio, llama.cpp or MLX, then use `/local` to find a running model. From a shell, run `octra local detect`, then `octra local set --model <name> --url <endpoint>`. Use `octra local show` to verify the saved endpoint. Set `--max-rounds 0` for chat without tools. The default is 8 rounds. Run `octra run local --handoff 12` to include task 12 and its linked notes. Add `--claim` only if you want to claim that task onchain before the model runs.
+
+`@local` sends prompts and included notes or handoffs to the configured endpoint. For inference on this machine, choose a loopback endpoint backed by an on-device model. A remote endpoint receives the same request context. In **3 Memory**, choose **local-only** for a note intended for you and `@local`. Attaching it to a new handoff selects `@local` and shows the visibility before you save.
+
+### Wallets
+
+Use **2 Wallets** to select an address. Press **Enter** to receive, check a balance or open transaction history. `/send` walks you through a transfer. You can also start with a recipient such as `/send iris.eth` or `/send iris.sol`. Check the resolved address, source wallet, network and amount before confirming. A plain OCT transfer uses the primary wallet for the active Circle. Specify another wallet with `from <wallet>` and an explicit network with `on <network>` before any reason.
+
+History shows the data available from each network. Solana lists signatures and slots. Bitcoin shows the net amount for the address. Base and Arbitrum can show only an outbound count and an explorer link when indexed history is unavailable. A submitted entry stays separate from a confirmed entry until the network reports the matching transaction ID.
+
+In line mode, try `receive octra`, `wallet history octra` or `run local --prompt "Summarize the project"`. Use `do` for a direct Octra intent.
 
 ### Terminal settings
 
@@ -65,7 +80,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 - New Circles deploy as `scoped` (`native_sealed` + `sealed_read`) by default: hidden and owner-only onchain, read via signed `octra_circleViewAuth`. Save all three recovery items (password, Circle ID, and encrypted `V2:` vault) to unlock on another machine (`octra join --circle <id> --vault V2:...`). Pass `--privacy public` on `init` or `deploy` for a multi-member or password-only-join Circle. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
 - A Circle stores locally encrypted memory, handoffs and vault records. Addresses, operation timing, data sizes and counts can be visible. Archiving does not erase prior blockchain history.
-- Launching a cloud agent sends decrypted shared notes and handoffs to that provider. Connect a local model with `/local` (Ollama, LM Studio, llama.cpp / MLX on `127.0.0.1`) to keep prompts off cloud providers, and mark sensitive notes or handoffs `local-only` (`--private`) so cloud MCP agents cannot read or modify them and `@local` chat turns are excluded from cloud agent prompts. Keep credentials out of prompts and shared memory; enter a value in `/secret` or paste one `NAME=value` pair per line in `/secret env`.
+- Launching a cloud agent sends decrypted shared context to the provider. Use `--private` with `octra ctx put` or assign a handoff to `local` for local-only context. Keep credentials out of chat and notes. Enter a value through `/secret` or paste one `NAME=value` pair per line in `/secret env`.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
 - MCP exposes 23 tools. Agent transfer, contract call, Resource Compute quote and signature requests need owner approval. Check the network, wallet address, recipient, amount, quote cap and payload. A funds check only compares the available balance with the expected cost. EVM calls and serialized Solana transactions use RPC simulations. Resource Compute results are verified locally against validator quorum certificates (`octra_validatorSetProof`, selection root, Ed25519 committee votes and quote math). Signatures cover the displayed message. A simulation cannot guarantee execution.
 - Use `octra lock` to close the local session. The default idle timeout is 30 minutes. Requests live in that session and disappear when it closes. Passive approval checks do not extend the timeout.
@@ -92,7 +107,7 @@ octra do "send 2 oct to <oct...|wallet|handle>"
 octra do "send 0.01 eth on base to 0x..."
 octra do "call circle <oct...> <method> [json_params]"
 octra do "handoff to codex: implement parser"
-octra do "remember projects/app: deployed v0.3.4"
+octra do "remember projects/app: prepared the release checklist"
 octra do "check balances"
 
 # Direct Circle queries, calls, and Resource Compute (e.g. onchain LLM Circles)

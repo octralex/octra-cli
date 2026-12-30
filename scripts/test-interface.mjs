@@ -878,6 +878,49 @@ test('a sparse desktop keeps its two messages and replaces the long setup event 
   assert.match(view(), /@claude test who can withdraw/);
 });
 
+test('native selection is the default across screens and pointer mode is reversible', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { enterScreen } = await import('../lib/terminal.mjs');
+  const reports = '\x1b[<0;5;4M\x1b[<0;5;4m\x1b[<65;5;4M';
+  for (const opts of [{}, { clicks: true }, { clicks: true, mouse: true }]) {
+    const input = Object.assign(new EventEmitter(), {
+      isRaw: false, setRawMode(value) { this.isRaw = value; }, pause() {}, resume() {}
+    });
+    const keys = [];
+    let out = '';
+    const leave = enterScreen(k => keys.push(k), {
+      ...opts, stdin: input, stdout: { write(s) { out += s; } }
+    });
+    try {
+      assert.equal(input.isRaw, true);
+      assert.equal(out.includes('\x1b[?1000h'), Boolean(opts.mouse));
+      assert.equal(out.includes('\x1b[?1006h'), Boolean(opts.mouse));
+      assert.ok(out.includes('\x1b[?2004h'));
+      input.emit('data', reports);
+      assert.deepEqual(keys.splice(0).map(k => k.name), opts.mouse ? ['click','wheeldown'] : []);
+      input.emit('data', '\x14\x1b[200~a\x14b\x1b[201~');
+      assert.deepEqual(keys.splice(0), [{name:'togglemouse'}, {name:'paste', text:'a\x14b'}]);
+      leave.setMouse(true);
+      input.emit('data', reports);
+      assert.deepEqual(keys.splice(0).map(k => k.name), opts.clicks ? ['click','wheeldown'] : ['wheeldown']);
+      leave.setMouse(false);
+      assert.ok(out.endsWith('\x1b[?1006l'));
+      input.emit('data', reports + '\x1b[6~');
+      assert.deepEqual(keys, [{name:'pagedown'}]);
+      leave.setMouse(true);
+    } finally { leave(); }
+    assert.equal(input.isRaw, false);
+    assert.equal(input.listenerCount('data'), 0);
+    assert.ok(out.lastIndexOf('\x1b[?1000l') > out.lastIndexOf('\x1b[?1000h'));
+    assert.ok(out.endsWith('\x1b[?1049l'));
+    assert.ok(!out.includes('\x1b]52;'));
+    const previous = out;
+    leave.setMouse(false);
+    leave();
+    assert.equal(out, previous);
+  }
+});
+
 test('desktop scroll remains on the same lines when an agent adds a message', () => {
   const app = demoWorkspace();
   const t = theme({ NO_COLOR: '1' }, true, true);
@@ -891,6 +934,40 @@ test('desktop scroll remains on the same lines when an agent adds a message', ()
   assert.deepEqual(slice(), before);
   app.scroll = 0;
   assert.match(slice().join('\n'), /reply 32/);
+});
+
+test('chat keeps the reading position when the 500-message window moves or a batch is merged', () => {
+  for (const width of [79, 159, 245]) for (const overview of [true, false]) {
+    for (const synced of [true, false]) {
+      const app = demoWorkspace();
+      const t = theme({ NO_COLOR: '1' }, true, true);
+      const row = i => ({ ...(synced ? { id: 'm' + i } : {}), kind: 'codex',
+        text: 'turn-' + i + ' ' + (i % 3 ? 'ok' : 'wide message with unicode 世界 '.repeat(8)) });
+      app.feed = Array.from({ length: 500 }, (_, i) => row(i));
+      app.input = field('still typing');
+      app.activeAgent = 'codex';
+      app.showOverview = overview;
+      const visible = () => frame(app, t, width, 31).map((s, i) => [i, s.match(/turn-\d+/)?.[0]]).filter(p => p[1]);
+      visible();
+      app.scroll = Math.floor(app.maxScroll / 2);
+      const before = visible();
+      assert.ok(before.length);
+      if (synced) {
+        app.feed = app.feed.slice(3).map(m => ({ ...m }));
+        app.feed.splice(12, 0, row(503));
+        app.feed.push(row(500), row(501));
+      } else {
+        app.feed.shift();
+        app.feed.push(row(500));
+      }
+      app.newLines = true;
+      assert.deepEqual(visible(), before);
+      assert.equal(app.activeAgent, 'codex');
+      assert.equal(app.input.text, 'still typing');
+      app.scroll = 0;
+      assert.equal(visible().at(-1)[1], synced ? 'turn-501' : 'turn-500');
+    }
+  }
 });
 
 test('desktop reflows edited messages and updates their labels and colors', () => {

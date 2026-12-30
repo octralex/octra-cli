@@ -25,6 +25,7 @@ export {
   CHAT_SYNC_SCHEMA,
   chatHeadSlot,
   chatPageSlot,
+  chatSyncLockPath,
   chatSyncPolicyPath,
   chatSyncScopeId,
   chatSyncStorePath,

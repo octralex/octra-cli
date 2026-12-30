@@ -1070,9 +1070,9 @@ async function main() {
         }
         process.stderr.write('\n  encrypted circle chat sync\n');
         process.stderr.write('  - future eligible prompts and replies encrypt with AES-256-GCM before onchain write.\n');
-        process.stderr.write('  - timing, ciphertext size and tx count are public onchain; old tx history is immutable.\n');
+        process.stderr.write('  - circle key holders can read synced messages. wallet, circle, timing, fees and sizes stay public onchain.\n');
         process.stderr.write('  - cloud providers still see messages sent to them. @local, local-only, /dir file turns, paths, credentials and errors never sync.\n');
-        process.stderr.write('  - existing device-only history is not backfilled automatically.\n');
+        process.stderr.write('  - old chat stays on this device. switch sync off to read it. the spending cap applies per device.\n');
         process.stderr.write(`  - spending cap: ${(capOu / 1e6).toFixed(6).replace(/\.?0+$/, '')} OCT (${capOu} OU).\n\n`);
         const rl = createInterface({ input: process.stdin, output: process.stderr });
         const ans = (await rl.question('  enable encrypted circle sync? [y/N] ')).trim().toLowerCase();
@@ -1088,7 +1088,6 @@ async function main() {
       pol.paused = false;
       pol.pause_reason = '';
       pol = saveChatSyncPolicy(scope, pol);
-      clearChatHistory(circleId);
       printOut({
         chat_sync: true,
         ok: true,
@@ -1096,7 +1095,7 @@ async function main() {
         max_budget_ou: pol.max_budget_ou,
         spent_ou: pol.spent_ou,
         remaining_budget_ou: Math.max(0, pol.max_budget_ou - pol.spent_ou),
-        note: 'encrypted circle sync enabled for future eligible turns. plaintext device chat file cleared.'
+        note: 'sync enabled for new eligible turns. previous device chat stays local.'
       }, true);
       return;
     }

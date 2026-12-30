@@ -11,6 +11,7 @@ import { chatPreview, formatRecentChatBlock } from '../lib/chat.mjs';
 import {
   chatHeadSlot,
   chatPageSlot,
+  chatSyncLockPath,
   chatSyncScopeId,
   chatSyncStorePath,
   createChatSyncEngine,
@@ -1156,5 +1157,75 @@ test('row 5: desktop and expanded chat at 80x24 and wide stay stable during live
     void saveWorkspaceConfig;
   } finally {
     fs.rmSync(tmpCli, { recursive: true, force: true });
+  }
+});
+
+test('row 6: two active writers sharing one local state dir serialize via exclusive lock and reap stale locks cleanly', async () => {
+  const sharedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-sync-shared-dir-'));
+  const host = new MultiCircleHost();
+  const owner = generateWallet();
+  const circleId = generateWallet().address;
+  const { bundle } = await host.initCircle(circleId, owner, 'lock-pass-1234');
+
+  const client1 = host.makeClient(circleId, owner, bundle);
+  const client2 = host.makeClient(circleId, owner, bundle);
+
+  const writer1 = createChatSyncEngine({ client: client1, network: 'devnet', stateDir: sharedHome, quietMs: 60000, maxWaitMs: 60000, activePollMs: 60000 });
+  writer1.setMode('sync', { maxBudgetOu: 200000 });
+  await writer1.pull();
+
+  const lockFile = chatSyncLockPath(writer1.scopeId, sharedHome);
+  assert.equal(fs.existsSync(lockFile), true, 'writer 1 holds exclusive lock file');
+  assert.equal(fs.statSync(lockFile).mode & 0o777, 0o600, 'lock file is owner-only 0600');
+
+  const writer2 = createChatSyncEngine({ client: client2, network: 'devnet', stateDir: sharedHome, quietMs: 60000, maxWaitMs: 60000, activePollMs: 60000 });
+  try {
+    const st2 = writer2.getStatus();
+    assert.equal(st2.writer_locked, true, 'second writer detects live lock in shared state dir');
+    assert.equal(st2.badge, 'paused', 'second writer badge shows paused');
+    assert.match(st2.pause_reason, /owns chat sync in this directory/);
+
+    const writesBefore = host.writes.length;
+    const cap2 = writer2.captureMessage({ role: 'user', from: 'owner', to: 'claude', text: 'blocked in second window' });
+    assert.equal(cap2.queued, false, 'second writer refuses to overwrite primary queue');
+    await writer2.flush();
+    assert.equal(host.writes.length, writesBefore, 'second writer submits zero writes while locked');
+
+    const cap1 = writer1.captureMessage({ role: 'user', from: 'owner', to: 'claude', text: 'primary writer succeeds cleanly' });
+    assert.equal(cap1.queued, true, 'primary writer remains completely undisturbed');
+    await writer1.flush();
+    assert.equal(host.writes.length, writesBefore + 1);
+
+    const pull2 = await writer2.pull();
+    assert.equal(pull2.ok, true, 'second writer still reads remotely without clobbering disk cache');
+    assert.deepEqual(writer2.getVisibleCommittedMessages().map(m => m.text), ['primary writer succeeds cleanly']);
+
+    writer1.stop();
+    assert.equal(fs.existsSync(lockFile), false, 'writer 1 releases lock cleanly on stop');
+
+    const resumed2 = writer2.resume();
+    assert.equal(resumed2.writer_locked, false, 'writer 2 acquires lock once writer 1 exits');
+    const cap2After = writer2.captureMessage({ role: 'user', from: 'owner', to: 'codex', text: 'second writer takes over cleanly' });
+    assert.equal(cap2After.queued, true);
+    await writer2.flush();
+    assert.deepEqual(
+      writer2.getVisibleCommittedMessages().map(m => m.text),
+      ['primary writer succeeds cleanly', 'second writer takes over cleanly']
+    );
+    writer2.stop();
+
+    fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, instance_id: 'inst_dead', started_at: new Date().toISOString() }), { mode: 0o600 });
+    const writer3 = createChatSyncEngine({ client: client1, network: 'devnet', stateDir: sharedHome, quietMs: 60000, maxWaitMs: 60000, activePollMs: 60000 });
+    try {
+      assert.equal(writer3.getStatus().writer_locked, false, 'dead PID stale lock is reaped automatically');
+      await writer3.pull();
+      assert.equal(writer3.getVisibleCommittedMessages().length, 2);
+    } finally {
+      writer3.stop();
+    }
+  } finally {
+    writer1.stop();
+    writer2.stop();
+    fs.rmSync(sharedHome, { recursive: true, force: true });
   }
 });

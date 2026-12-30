@@ -25,10 +25,14 @@ Connect installed agents during setup or later under **3 agents**. Agents start 
 
 ## Shared chat, encrypted sync, Make handoff, and Resume work
 
-One thread, one recipient per message. Type `@` to choose the next speaker. By default, chat history stays **this device** only (**0 OCT**). You can opt into **encrypted onchain group chat sync** anytime with `/chat sync` (or `octra chat sync enable --cap 0.05`) after reviewing privacy, immutability, provider visibility, exclusions, and a finite OCT spending cap.
+One thread, one recipient per message. Type `@` to choose the next speaker. By default, chat stays **on this device** for **0 OCT**. You can opt into **encrypted onchain group chat sync** anytime with `/chat sync` (or `octra chat sync enable --cap 0.05`) after reviewing privacy, immutability, provider visibility, exclusions, and a finite OCT spending cap.
 
-- **Instant local send:** Messages paint and dispatch to your chosen agent immediately without waiting for RPC, chain finality, or sync. Eligible turns coalesce in a background encrypted queue (encrypted at rest on disk with `0600` permissions, scoped by network, Circle ID, and owner) and sync asynchronously under a priority submit lock so wallet approvals and manual owner writes always go ahead of background chat sync.
-- **Strict exclusions:** Existing device-only history is never backfilled automatically. `@local` turns, `local-only` notes, `/dir` file-derived turns (and their replies), local file paths, credentials, signing payloads, errors, and drafts never leave your device for onchain chat sync.
+Open the same Circle on each device and choose `/chat sync` on each. Your agent receives the message immediately. A second device sees it after confirmation and its next sync. You can keep typing while a batch is pending. `Ctrl+G` previews what the next agent will see.
+
+Each device has its own spending cap. Anyone can see the wallet, Circle, write times, fees and payload sizes. Circle key holders can read the encrypted messages. A provider sees the context you send it. Keep secrets in the vault.
+
+- **Background delivery** groups nearby prompts and replies in an encrypted local queue. The queue is scoped to your network, Circle and owner. Wallet actions take priority over queued chat writes.
+- **Local content** stays out of chat sync. This includes older device-only history, `@local` turns, `local-only` notes, `/dir` turns and their replies, errors and drafts. The CLI also filters recognized paths and credentials.
 - **Reserved storage:** Synced threads use archived encrypted slots under `chat/sync/v1/...` (active generation head + immutable digest-addressed older pages, lazily loaded on scroll up and preserved across key rotation and linked-Circle rollover). They are hidden from generic notes, Git checkout, record search, MCP, and `octra ctx`.
 - **Two clears:** **Ctrl+N** or `/clear` (and `octra clear`) clears this device instantly for **0 OCT**, cancels any unsent queued turns, and records a local clear watermark so background pulls never refill the cleared messages (while keeping Circle jobs, notes, decisions, and wallets intact). `/reset-devices` (or `octra reset-devices`) writes an explicit paid `chat/session` marker to start a fresh chat generation across all devices. You can also choose **memory-only** mode so nothing is written to disk.
 
@@ -110,9 +114,10 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | Tab, Shift+Tab, Left/Right (empty prompt) or 1 to 7 | Move between home, wallets, agents, handoffs, memory, secrets and approvals |
 | Up/Down on the desktop | With an empty prompt, select an agent from the fixed list. Use Alt/Shift+Up/Down while drafting |
 | Up/Down in expanded chat | Recall earlier prompts when history is available. In a suggestion list, choose an entry |
-| Ctrl+O or click the chat title | Expand chat or return to the desktop, keeping your draft |
-| Click a tab, wallet, handoff or note | Open that view or item. Esc returns to Home |
-| Click an available agent or shortcut | Change the active recipient or fill an empty prompt. Press Enter to submit |
+| Drag to select | Copy visible text with Cmd+C on Mac or your terminal’s copy shortcut (often Ctrl+Shift+C). Ctrl+C quits Octra |
+| Ctrl+O | Expand chat to select several lines without the side panels. Press again to restore the desktop and draft |
+| Ctrl+T | Toggle between native text selection (default) and mouse navigation for this session. Set `OCTRA_MOUSE=1` to start the workspace in mouse mode |
+| Click in mouse mode | Open a tab or item, choose an agent, expand chat via its title or fill an empty prompt. Press Enter to submit |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
 | `/` | Browse alphabetical Octra commands (`/balances`, `/claim`, `/clear`, `/cron`, `/decrypt`, `/encrypt`, `/model`, `/send`, `/stealth`). Agents live only in `@` |
 | `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit |
@@ -134,7 +139,7 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |
 | Up/down, Enter | Select an item, `+ add wallet` / `+ add your own (advanced)` / `+ new ...`, and open actions |
 | Option+Left/Right, Option+Backspace | Move or delete by word in any prompt or text field |
-| Mouse wheel / trackpad / Page Up-Down | Scroll persistent home chat, item details, and review dialogs |
+| Page Up / Page Down | Scroll chat, item details and review dialogs. Mouse mode also supports the wheel and trackpad |
 | A | Jump from an agent or wallet to its first pending request for review |
 | N, R | Create an item or refresh the workspace while browsing |
 | Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |

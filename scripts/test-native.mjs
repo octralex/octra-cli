@@ -144,9 +144,13 @@ class MockHost {
     return { code, value: decodeRes(resp) };
   }
 
-  update(caller, method, params = []) { return this.run(false, caller, method, params); }
-  viewJson(method, params = []) {
-    const r = this.run(true, '', method, params);
+  update(caller, method, params = []) {
+    const result = this.run(false, caller, method, params);
+    if (method === 'init' && result.code === 0) this.owner = caller;
+    return result;
+  }
+  viewJson(method, params = [], caller = '') {
+    const r = this.run(true, caller, method, params);
     assert.equal(r.code, 0, `${method} failed with ${r.code}`);
     return JSON.parse(r.value);
   }
@@ -199,7 +203,7 @@ function installHost(t) {
       assert.equal(params.length, 7);
       assert.equal(params[6], false);
     }
-    return { result: {result: host.viewJson(method, args)} };
+    return { result: {result: host.viewJson(method, args, operation === 'octra_circleViewAuth' ? params[3] : '')} };
   });
   return { first, reads, writes, hosts };
 }
@@ -444,6 +448,7 @@ gitTest('CLI + unmodified git clone, fetch, push and pull against a disposable C
   assert.match((await shell(['handoff','preview',file])).stdout,/powered by egregore/);
   assert.equal(fs.existsSync(path.join(home,'config.json')),false);
   const server=await startSessionServer(c,{ttlSec:600});
+  env.OCTRA_OWNER_TOKEN=server.ownerToken;
   t.after(()=>server.close());
   const receipt=await cli(['handoff','import',file,'--save',plan.confirm]);
   assert.equal(receipt.hid,1);
@@ -762,7 +767,7 @@ async function pausedSave(t) {
   t.after(()=>server.close());
   const tip='a'.repeat(40);
   const data=Buffer.concat([Buffer.from('PACK'),Buffer.alloc(170000,71)]).toString('base64');
-  const params={action:'git-put',options:{
+  const params={owner_token:server.ownerToken,action:'git-put',options:{
     address:client.circleId,before:'',tip,data,confirm:gitReviewCode(client.circleId,'',tip)
   }};
   writes.length=0;
@@ -831,10 +836,10 @@ test('A legacy caller receives one final message, no progress packets',async t=>
 });
 
 test('Request progress excludes Markdown and survives observer failures',async t=>{
-  const {client,writes,sockPath}=await pausedSave(t);
+  const {client,params:{owner_token},writes,sockPath}=await pausedSave(t);
   const source='---\ntype: handoff\nfrom: codex\nto: gemini\nstatus: ready\ntopic: Synthetic\n---\n# Example\n\n## Ask\n\nRead this. \n\n## Done when\n\nIt works.\n\n'+'s'.repeat(150000);
   const plan=previewHandoff(source,{});
-  const params={action:'handoff-import',source,options:{confirm:plan.confirm}};
+  const params={owner_token,action:'handoff-import',source,options:{confirm:plan.confirm}};
   const events=[];
   const saved=await sessionCall('workspace_record',params,sockPath,280,p=>{
     events.push(p);

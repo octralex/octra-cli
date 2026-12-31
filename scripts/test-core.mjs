@@ -114,7 +114,7 @@ test('wallet generation, normalization, passphrase gen, and V2 password vault ro
   assert.throws(() => openVaultV2(vault, 'Wrong-Password-123456!'), /wrong cloud password/);
 });
 
-test('PW1, W1 ECDH, E2E3 AAD binding, HKDF secret subkey separation, and tamper rejection', async () => {
+test('PW1, signed W2 ECDH, E2E3 AAD binding, HKDF secret subkey separation, and tamper rejection', async () => {
   const owner = generateWallet();
   const agent = generateWallet();
   const circleId = generateWallet().address;
@@ -130,10 +130,13 @@ test('PW1, W1 ECDH, E2E3 AAD binding, HKDF secret subkey separation, and tamper 
 
   const p256Agent = await deriveP256FromSeed(agent.private_key);
   const p256Owner = await deriveP256FromSeed(owner.private_key);
-  const w1 = await wrapEpochForMember(b1.raw, p256Agent.pubB64, circleId, 1, agent.address);
-  const uMem = await unwrapEpochForMember(w1, p256Agent.privKey, circleId, 1, agent.address);
+  const trust = { ownerAddress: owner.address, recipientPubB64: p256Agent.pubB64 };
+  const w2 = await wrapEpochForMember(b1.raw, p256Agent.pubB64, circleId, 1, agent.address, owner);
+  const uMem = await unwrapEpochForMember(w2, p256Agent.privKey, circleId, 1, agent.address, trust);
   assert.deepEqual(uMem.encKey, b1.encKey);
-  await assert.rejects(() => unwrapEpochForMember(w1, p256Owner.privKey, circleId, 1, agent.address));
+  await assert.rejects(unwrapEpochForMember(w2, p256Agent.privKey, circleId, 1, agent.address, { ...trust, ownerAddress: agent.address }), /owner/);
+  await assert.rejects(wrapEpochForMember(b1.raw, p256Agent.pubB64, circleId, 1, agent.address), /owner signature/);
+  await assert.rejects(() => unwrapEpochForMember(w2, p256Owner.privKey, circleId, 1, agent.address, trust));
 
   const ctxTag = computeSlotTag(b1.slotKey, 'api/token');
   const secTag = computeSecretTag(b1.slotKey, 'api/token');
@@ -431,7 +434,8 @@ test('session daemon and 24-tool MCP server enforce secret policies, wallet opac
     assert.match(responses[8].result.content[0].text, /"kind": "compute"/);
 
     assert.equal((await pingSession(sockPath)).pending_approvals, 2);
-    const approved = await sessionCall('wallet_approve', { id: 1 }, sockPath);
+    await assert.rejects(sessionCall('wallet_approve', { id: 1 }, sockPath), /owner approval token/);
+    const approved = await sessionCall('wallet_approve', { id: 1, owner_token: srv.ownerToken }, sockPath);
     assert.equal(approved.proposal.status, 'executed');
     assert.equal(approved.proposal.result.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
     assert.equal((await pingSession(sockPath)).pending_approvals, 1);
@@ -712,36 +716,38 @@ test('Resource Compute signing, 5-key offer_id selection, dual validator-set dom
     };
   };
 
-  const ok5 = verifyResourceComputeFinished(buildFinished(sel5, proofV2), proofV2, baseIntent);
+  const pin = { expectedValidatorSetHash: proofV2.validator_set_hash };
+  assert.throws(() => verifyResourceComputeFinished(buildFinished(sel5, proofV2), proofV2, baseIntent), /trusted validator/);
+  const ok5 = verifyResourceComputeFinished(buildFinished(sel5, proofV2), proofV2, baseIntent, pin);
   assert.equal(ok5.verified, true);
   assert.equal(ok5.text, '4');
   assert.equal(ok5.certificate.signer_count, 3);
   assert.equal(ok5.selection.offer_id, offerId);
   assert.equal(ok5.quote.used, '1000000');
 
-  const ok4 = verifyResourceComputeFinished(buildFinished(sel4, proofWeights), proofWeights, baseIntent);
+  const ok4 = verifyResourceComputeFinished(buildFinished(sel4, proofWeights), proofWeights, baseIntent, { expectedValidatorSetHash: proofWeights.validator_set_hash });
   assert.equal(ok4.verified, true);
   assert.equal(ok4.selection.offer_id, null);
 
   const tamperedOut = buildFinished(sel5, proofV2);
   tamperedOut.output_json = '{"text":"5"}';
-  assert.throws(() => verifyResourceComputeFinished(tamperedOut, proofV2, baseIntent), /output binding/);
+  assert.throws(() => verifyResourceComputeFinished(tamperedOut, proofV2, baseIntent, pin), /output binding/);
 
   const tamperedSig = buildFinished(sel5, proofV2);
   const badSigBuf = Buffer.from(tamperedSig.certificate.votes[0].signature, 'base64');
   badSigBuf[0] ^= 0xff;
   tamperedSig.certificate.votes[0].signature = badSigBuf.toString('base64');
-  assert.throws(() => verifyResourceComputeFinished(tamperedSig, proofV2, baseIntent), /vote signature refused/);
+  assert.throws(() => verifyResourceComputeFinished(tamperedSig, proofV2, baseIntent, pin), /vote signature refused/);
 
   const tamperedQuote = buildFinished(sel5, proofV2);
   tamperedQuote.quote.used = '1';
-  assert.throws(() => verifyResourceComputeFinished(tamperedQuote, proofV2, baseIntent), /quote differs/);
+  assert.throws(() => verifyResourceComputeFinished(tamperedQuote, proofV2, baseIntent, pin), /quote differs/);
 
   const lowQuorum = buildFinished(sel5, proofV2);
   lowQuorum.certificate.votes.pop();
   lowQuorum.certificate.signers.pop();
   lowQuorum.certificate.signer_count = 2;
-  assert.throws(() => verifyResourceComputeFinished(lowQuorum, proofV2, baseIntent), /certificate fields differ/);
+  assert.throws(() => verifyResourceComputeFinished(lowQuorum, proofV2, baseIntent, pin), /certificate fields differ/);
 
   assert.equal(extractComputeText('{"choices":[{"message":{"content":"hi"}}]}'), 'hi');
   assert.equal(buildModelPromptParams('hello "world"', '{"prompt":"{{prompt}}"}'), '{"prompt":"hello \\"world\\""}');
@@ -838,21 +844,22 @@ test('local-only isolation keeps private notes, private handoffs, and local chat
     await assert.rejects(executeTool('cloud_add_handoff_note', { hid: 2, agent: 'codex', body: 'hi' }, { callerScope: 'cloud', sockPath }), /local-only/);
     await assert.rejects(executeTool('cloud_complete_handoff', { hid: 2, agent: 'codex', summary: 'done' }, { callerScope: 'cloud', sockPath }), /local-only/);
 
-    const localList = await executeTool('cloud_list_contexts', {}, { callerScope: 'local', defaultAgent: 'local', sockPath });
-    assert.equal(localList.contexts.length, 2);
-    const gotPriv = await executeTool('cloud_get_context', { slot: 'private/vault-plan' }, { callerScope: 'local', defaultAgent: 'local', sockPath });
-    assert.equal(gotPriv.body, 'never send to cloud');
-    const localHfs = await executeTool('cloud_list_handoffs', {}, { callerScope: 'local', defaultAgent: 'local', sockPath });
-    assert.equal(localHfs.handoffs.length, 2);
-    const gotPrivHf = await executeTool('cloud_get_handoff', { hid: 2 }, { callerScope: 'local', defaultAgent: 'local', sockPath });
-    assert.equal(gotPrivHf.private, true);
+    // A transport label alone cannot authorize access to local-only records.
+    const scope = { callerScope: 'local', defaultAgent: 'local', sockPath };
+    assert.equal((await executeTool('cloud_list_contexts', {}, scope)).contexts.length, 1);
+    await assert.rejects(executeTool('cloud_get_context', { slot: 'private/vault-plan' }, scope), /local-only/);
+    assert.equal((await executeTool('cloud_list_handoffs', {}, scope)).handoffs.length, 1);
+    await assert.rejects(executeTool('cloud_get_handoff', { hid: 2 }, scope), /local-only/);
+    const owner = { owner_token: srv.ownerToken };
+    assert.equal((await sessionCall('ctx_get', { ...owner, slot: 'private/vault-plan' }, sockPath)).body, 'never send to cloud');
+    assert.equal((await sessionCall('handoff_get', { ...owner, hid: 2 }, sockPath)).private, true);
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs multi-round MCP tool calls, and falls back when tools are unsupported', async () => {
+test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs multi-round MCP tool calls, and falls back when tools are unsupported', async t => {
   assert.equal(isLoopbackUrl('http://127.0.0.1:11434/v1'), true);
   assert.equal(isLoopbackUrl('http://localhost:8080/v1'), true);
   assert.equal(isLoopbackUrl('http://[::1]:1234/v1'), true);
@@ -918,7 +925,11 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
     res.end();
   });
 
-  await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => { if (mockServer.listening) return new Promise(resolve => mockServer.close(resolve)); });
+  await new Promise((resolve, reject) => {
+    mockServer.once('error', reject);
+    mockServer.listen(0, '127.0.0.1', resolve);
+  });
   const { port } = mockServer.address();
   const baseUrl = `http://127.0.0.1:${port}/v1`;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-model-run-'));
@@ -932,7 +943,7 @@ test('local OpenAI-compatible runtime validates URLs, probes runtimes, runs mult
     primaryOctraWalletMeta() { return { name: 'octra', chain: 'octra-devnet', address: this.signer.address, is_primary: true, has_signer: true }; },
     async listContexts() { return { total: 1, contexts: [{ cid: 1, slot: 'private/notes', title: 'Private', tags: [LOCAL_ONLY_TAG], body: 'secret plan' }] }; },
     async getSecret(name) {
-      if (name === 'local/token') return { name, value: 'bearer-xyz' };
+      if (name === 'local/token') return { name, kind: 'secret', policy: 'agent-readable', value: 'bearer-xyz' };
       return null;
     }
   };

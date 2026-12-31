@@ -54,7 +54,7 @@ const WASM_BYTES = fs.readFileSync(WASM_PATH);
 const WASM_MOD = new WebAssembly.Module(WASM_BYTES);
 
 globalThis.fetch = async () => { throw new Error('test fixture is offline'); };
-assert.equal(sha256Hex(WASM_BYTES), '9da5b97fc23c7481a2eba0278efa1c3f0a3193ec898f6ab9c05c45aa4c975618');
+assert.equal(sha256Hex(WASM_BYTES), 'c3c01353032c62220442b9568aab51ebbfbe16a052869cc72816765d3fe67388');
 
 function encodeReq(method, params = []) {
   const mBuf = Buffer.from(method, 'utf8');
@@ -186,7 +186,7 @@ class MultiCircleHost {
     const profileEnc = encryptJsonE2E3(bundle.encKey, 1, { label: 'owner' }, recordAad(circleId, 1, 'profile', ownerWallet.address));
     const r = this.run(circleId, false, ownerWallet.address, 'init', [infoEnc, salt, pwWrap, '', 1, p256.pubB64, profileEnc]);
     assert.equal(r.code, 0, 'init failed');
-    const ownerWrap = await wrapEpochForMember(bundle.raw, p256.pubB64, circleId, 1, ownerWallet.address);
+    const ownerWrap = await wrapEpochForMember(bundle.raw, p256.pubB64, circleId, 1, ownerWallet.address, ownerWallet);
     assert.equal(this.run(circleId, false, ownerWallet.address, 'set_member_keys', [1, `${ownerWallet.address} ${ownerWrap}`]).code, 0);
     const vaultV2 = createVaultV2(ownerWallet, password);
     assert.equal(this.run(circleId, false, ownerWallet.address, 'register_vault', ['owner', vaultV2]).code, 0);
@@ -974,11 +974,11 @@ test('row 4: long Unicode/quoted blob preflight, budget cap, priority submit loc
     const firstSubmitGate = new Promise((r) => { releaseFirstSubmit = r; });
     let firstSubmitEntered = null;
     const firstSubmitReady = new Promise((r) => { firstSubmitEntered = r; });
-    const mockRpc = new Rpc('https://offline.invalid/rpc');
+    const mockRpc = new Rpc('https://offline.invalid/rpc', 'devnet');
     let chainNonce = 0;
     let firstChatHash = '';
     mockRpc.call = async (method, params = []) => {
-      if (method === 'octra_runtimeVersion') return { result: { spec_version: 1, chain_id: 'octra-devnet', tx_domain: 'octra:tx:v1' } };
+      if (method === 'octra_runtimeVersion') return { result: { spec_version: 1, chain_id: 'octra-devnet-9871-cluster' } };
       if (method === 'octra_balance') return { result: { nonce: chainNonce, pending_nonce: chainNonce, balance_raw: 1000000 } };
       if (method === 'octra_status') return { result: { current_epoch: 100 } };
       if (method === 'octra_submit') {

@@ -30,7 +30,7 @@ const SALT1 = '0123456789abcdef0123456789abcdef';
 const SALT2 = 'fedcba9876543210fedcba9876543210';
 const PW1 = 'PW1:' + 'A'.repeat(64);
 const PW2 = 'PW1:' + 'B'.repeat(64);
-const W1_WRAP = 'W1:' + 'C'.repeat(88) + ':' + 'D'.repeat(64);
+const MEMBER_WRAP = 'W2:' + 'C'.repeat(88) + ':' + 'D'.repeat(124) + ':' + 'E'.repeat(44) + ':' + 'F'.repeat(88);
 const VAULT1 = 'V2:' + 'E'.repeat(120);
 const PK1 = 'F'.repeat(88);
 const ct = (ep, ch = 'X') => `E2E3:${ep}:` + ch.repeat(48);
@@ -231,7 +231,7 @@ test('init enforces E2E3, PW1 wrap, single-init, and vault registration', () => 
   assert.equal(h.update(OUTSIDER, 'init', [ct(1), SALT1, PW1]).code, 110);
 
   const meta = h.viewJson('get_meta');
-  assert.equal(meta.version, 'octracloud-wasm/1.2');
+  assert.equal(meta.version, 'octracloud-wasm/1.3');
   assert.equal(meta.initialized, true);
   assert.equal(meta.key_epoch, 1);
   assert.equal(meta.owner, OWNER);
@@ -336,9 +336,9 @@ test('key rotation, member revocation, password re-wrap, blobs, and rollover', (
   assert.equal(h.update(OWNER, 'init', [ct(1), SALT1, PW1]).code, 0);
   assert.equal(h.update(OWNER, 'set_member', [AGENT_A, 1, 0, PK1, '']).code, 0);
   assert.equal(h.update(OWNER, 'set_member', [AGENT_B, 1, 0, PK1, '']).code, 0);
-  assert.equal(h.update(OWNER, 'set_member_keys', [1, `${OWNER} ${W1_WRAP}\n${AGENT_A} ${W1_WRAP}\n${AGENT_B} ${W1_WRAP}`]).value, 3);
+  assert.equal(h.update(OWNER, 'set_member_keys', [1, `${OWNER} ${MEMBER_WRAP}\n${AGENT_A} ${MEMBER_WRAP}\n${AGENT_B} ${MEMBER_WRAP}`]).value, 3);
 
-  const rot = h.update(OWNER, 'rotate_key_epoch', [AGENT_B, PW2, W1_WRAP, ct(2)]);
+  const rot = h.update(OWNER, 'rotate_key_epoch', [AGENT_B, PW2, MEMBER_WRAP, ct(2)]);
   assert.equal(rot.code, 0);
   assert.equal(rot.value, 2);
 
@@ -381,27 +381,40 @@ test('secrets vault enforces E2E3, CAS, admin guards for wallets & agent-readabl
   assert.equal(h.update(AGENT_A, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1), ct(1)]).code, 190);
   assert.equal(h.update(AGENT_A, 'put_secret', [SEC1, 0, 0, 2, 0, ct(1), ct(1)]).code, 190);
 
-  const s1 = h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1, 'M'), ct(1, 'V')]);
+  const read = (method, args) => {
+    const result = h.run(true, OWNER, method, args);
+    assert.equal(result.code, 0);
+    return JSON.parse(result.value);
+  };
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1), ct(1)]).code, 190);
+  const s1 = h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1, 'M'), ct(1, 'V'), 2]);
   assert.equal(s1.code, 0);
   assert.equal(s1.value, 1);
 
   assert.equal(h.update(AGENT_A, 'put_secret', [SEC1, 1, 0, 0, 0, ct(1), ct(1)]).code, 190);
-  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1), ct(1)]).code, 145);
-  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 1, 2, 0, 0, ct(1, 'N'), ct(1, 'W')]).code, 0);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 0, 2, 0, 0, ct(1), ct(1), 2]).code, 145);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC1, 1, 2, 0, 0, ct(1, 'N'), ct(1, 'W'), 2]).code, 0);
 
-  assert.equal(h.update(OWNER, 'put_secret', [SEC2, 0, 0, 2, 0, ct(1, 'P'), ct(1, 'Q')]).code, 0);
+  assert.equal(h.update(OWNER, 'put_secret', [SEC2, 0, 0, 2, 0, ct(1, 'P'), ct(1, 'Q'), 2]).code, 0);
 
-  const listed = h.viewJson('get_secrets', [1, 20, 0, -1]);
+  const listed = read('get_secrets', [1, 20, 0, -1]);
   assert.equal(listed.total, 2);
   assert.equal(listed.secrets.length, 2);
   assert.equal('secret_payload' in listed.secrets[0], false);
   assert.equal(listed.secrets[0].meta_payload, ct(1, 'P'));
 
-  const walletsOnly = h.viewJson('get_secrets', [1, 20, 0, 2]);
+  const walletsOnly = read('get_secrets', [1, 20, 0, 2]);
   assert.equal(walletsOnly.secrets.length, 1);
   assert.equal(walletsOnly.secrets[0].sid, 1);
 
-  const full = h.viewJson('get_secret', [SEC1]);
+  for (const role of [0, 1]) {
+    assert.equal(h.update(OWNER, 'set_member', [AGENT_A, 1, role, PK1, ct(1)]).code, 0);
+    assert.equal(h.run(true, AGENT_A, 'get_secret', [SEC1]).code, 190);
+    assert.equal(h.run(true, AGENT_A, 'get_secrets', []).code, 190);
+    assert.equal(h.update(AGENT_A, 'put_secret', [SEC2, 1, 0, 2, 0, ct(1), ct(1), 2]).code, 190);
+  }
+  assert.equal(h.view('get_secret', [SEC1]).code, 190);
+  const full = read('get_secret', [SEC1]);
   assert.equal(full.rev, 2);
   assert.equal(full.meta_payload, ct(1, 'N'));
   assert.equal(full.secret_payload, ct(1, 'W'));

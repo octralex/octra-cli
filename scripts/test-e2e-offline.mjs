@@ -25,7 +25,12 @@ import {
 } from '../lib/compute.mjs';
 import { encryptE2E3, generateEpochBundle, generatePassphrase, generateWallet, pkcs8FromRawEd25519, recordAad, sha256Hex, verifyEd25519 } from '../lib/crypto.mjs';
 import { resolveNetwork } from '../lib/networks.mjs';
-import { Rpc, Signer } from '../lib/rpc.mjs';
+import { Rpc, Signer, checkSigningNetwork, checkFee } from '../lib/rpc.mjs';
+import { ownerSessionToken } from '../lib/session.mjs';
+import { addSecretEnvironment, childEnvironment } from '../lib/process-env.mjs';
+import { validateCronExpr } from '../lib/routines.mjs';
+import { offchainMessage } from '../lib/chains.mjs';
+import { prepareChainTxProposal, signAndBroadcastChainTx } from '../lib/wallets.mjs';
 import { loadLocalConfig, pingSession, sessionCall, startSessionServer } from '../lib/session.mjs';
 import { runSetupWizard } from '../lib/wizard.mjs';
 
@@ -49,7 +54,8 @@ function mkAddr(seed) {
   return 'oct' + out;
 }
 
-const OWNER = mkAddr(1);
+const OWNER_WALLET = generateWallet();
+const OWNER = OWNER_WALLET.address;
 const CHILD = mkAddr(999);
 const SALT1 = '0123456789abcdef0123456789abcdef';
 const PW1 = 'PW1:' + 'A'.repeat(64);
@@ -162,9 +168,13 @@ class MockHost {
     return { code, value: decodeRes(resp) };
   }
 
-  update(caller, method, params = []) { return this.run(false, caller, method, params); }
+  update(caller, method, params = []) {
+    const res = this.run(false, caller, method, params);
+    if (method === 'init' && res.code === 0) this.vaultReader = caller;
+    return res;
+  }
   viewJson(method, params = []) {
-    const r = this.run(true, '', method, params);
+    const r = this.run(true, ['get_secret', 'get_secrets'].includes(method) ? this.vaultReader : '', method, params);
     assert.equal(r.code, 0, `${method} failed with ${r.code}`);
     return JSON.parse(r.value);
   }
@@ -180,7 +190,7 @@ function offlineCloud() {
   });
   client.rpc = { viewJson: async (_, method, args) => host.viewJson(method, args) };
   client.signer = {
-    address: OWNER,
+    address: OWNER, privB64: OWNER_WALLET.private_key, pubB64: OWNER_WALLET.public_key,
     async circleCall(_, method, args) {
       const r = host.update(OWNER, method, args);
       return { ok: r.code === 0, receipt_return: r.value, epoch: host.epoch, receipt_error: `WASM ${r.code}` };
@@ -188,6 +198,88 @@ function offlineCloud() {
   };
   return { client, host, bundle };
 }
+
+test('vault records require the owner signer and bind their revision, policy and kind', async () => {
+  const { client, bundle } = offlineCloud();
+  await client.putSecret({ name: 'synthetic/one', value: 'fixture', expectedRev: 0 });
+  const raw = await client._fetchRawSecret('synthetic/one');
+  assert.equal((await client.getSecret('synthetic/one')).value, 'fixture');
+  assert.equal(client._decryptSecretMeta(raw).name, 'synthetic/one');
+  for (const delta of [{ rev: raw.rev + 1 }, { policy: 1 }, { kind: 2 }]) {
+    assert.throws(() => client._decryptSecretMeta({ ...raw, ...delta }), /unverified/);
+  }
+  const other = new AgentCloudClient({
+    rpcUrl: client.rpcUrl, circleId: client.circleId, signer: generateWallet(),
+    keyEpoch: 1, keysByEpoch: new Map([[1, bundle.encKey]]), slotKey: bundle.slotKey
+  });
+  assert.throws(() => other._decryptSecretMeta(raw), /unverified/);
+  await assert.rejects(client.getSecret('synthetic/one', { callerRole: 'agent' }), /denied/);
+  await client.putSecret({ name: 'synthetic/one', value: 'second', expectedRev: 1 });
+  assert.equal((await client.getSecret('synthetic/one')).rev, 2);
+});
+
+test('an owner session requires explicit authorization even without a supplied token', async t => {
+  const { client } = offlineCloud();
+  const socket = path.join(TEST_E2E_HOME, 'guard.sock');
+  const server = await startSessionServer(client, { sockPath: socket });
+  t.after(() => server.close());
+  const ping = await pingSession(socket);
+  assert.equal(ping.owner_token_required, true);
+  assert.equal(ping.session_protocol, 2);
+  assert.ok(server.ownerToken);
+  assert.ok(!JSON.stringify([ping, server]).includes(server.ownerToken));
+  for (const op of ['secret_get', 'member_add', 'wallet_create', 'wallet_import', 'wallet_approve',
+    'wallet_reject', 'withdraw', 'secret_put', 'chat_clear', 'lock']) {
+    await assert.rejects(sessionCall(op, {}, socket), /owner approval/);
+  }
+  const auth = { session_id: ping.session_id, owner_token: ownerSessionToken(client, ping) };
+  const saved = await sessionCall('secret_put', { ...auth, name: 'example', value: 'test-only', expectedRev: 0 }, socket);
+  assert.equal(saved.rev, 1);
+  assert.equal((await sessionCall('secret_get', { ...auth, name: 'example' }, socket)).value, 'test-only');
+  assert.ok((await sessionCall('lock', auth, socket)).locked);
+  await new Promise(r => setTimeout(r, 55));
+  assert.equal(await pingSession(socket), null);
+  assert.equal(server.ownerToken, '');
+});
+
+test('signing checks the chosen RPC network, transaction format, domain and fee budget', () => {
+  const main = { chain_id: 'octra-mainnet', tx_signing: { mode: 'opening', domain: 'octra-mainnet' } };
+  const dev = { chain_id: 'octra-devnet-9871-cluster' };
+  checkSigningNetwork(main, 'mainnet');
+  checkSigningNetwork(dev, 'devnet');
+  assert.throws(() => checkSigningNetwork(dev, 'mainnet'), /network/);
+  assert.throws(() => checkSigningNetwork(main, 'devnet'), /network/);
+  assert.throws(() => checkSigningNetwork({ chain_id: main.chain_id }, 'mainnet'), /signing mode/);
+  assert.throws(() => checkSigningNetwork({ ...main, tx_signing: { mode: 'opening', domain: 'other' } }, 'mainnet'), /domain/);
+  assert.equal(checkFee('standard', 1125), '1125');
+  assert.equal(checkFee('deploy_circle', 500000), '500000');
+  for (const ou of [null, -1, 0, '1.2', '50001']) assert.throws(() => checkFee('circle_call', ou), /fee/);
+  assert.throws(() => checkFee('circle_program_update', 1000001), /fee/);
+  assert.equal(resolveNetwork({ rpcUrl: 'https://offline.invalid/devnet' }).id, 'custom');
+});
+
+test('messages carry their domain and opaque Solana transfers are unavailable', async () => {
+  const text = 'a short note';
+  const message = offchainMessage('octra', text);
+  assert.equal(message[0], 255);
+  assert.notDeepEqual(message, offchainMessage('solana', text));
+  assert.notDeepEqual(message, offchainMessage('octra-devnet', text));
+  await assert.rejects(prepareChainTxProposal({ txB64: 'unavailable' }), /serialized transactions are disabled/);
+  await assert.rejects(signAndBroadcastChainTx({ prepared: { tx_b64: 'unavailable' } }), /serialized transactions are disabled/);
+});
+
+test('child processes inherit no Octra credentials and only validated app variables', () => {
+  const clean = childEnvironment({ PATH: 'bin', OCTRA_OWNER_TOKEN: 'test', OCTRA_PASSWORD: 'test', OCTRA_CLOUD_PASSWORD: 'test' });
+  assert.deepEqual(clean, { PATH: 'bin' });
+  const record = { name: 'app', kind: 'env', policy: 'env-only', env: { APP_TOKEN: 'test' } };
+  assert.equal(addSecretEnvironment(clean, record).APP_TOKEN, 'test');
+  assert.throws(() => addSecretEnvironment(clean, { ...record, policy: 'owner-only' }), /env-only/);
+  for (const key of ['PATH', 'NODE_OPTIONS', 'LD_PRELOAD', 'OCTRA_PASSWORD']) {
+    assert.throws(() => addSecretEnvironment(clean, { ...record, env: { [key]: 'test' } }), /reserved/);
+  }
+  assert.equal(validateCronExpr('*/10  0-4 * * 1,3'), '*/10 0-4 * * 1,3');
+  for (const expr of ['60 * * * *', '0 * * * 8', '*/0 * * * *', '* * * * *\n']) assert.throws(() => validateCronExpr(expr), /invalid/);
+});
 
 test('UTF-8 boundary chunking preserves emoji, CJK, and rejects corrupted digest on read', async () => {
   const chunks = splitUtf8ByByteBudget('x'.repeat(29999) + '🌍' + 'end', 30000);
@@ -669,7 +761,7 @@ test('rollover rejects incomplete read_only metadata, recovers late-confirmed se
     const hook = {};
 
     t.mock.method(Rpc.prototype, 'call', async (op, params) => {
-      if (op !== 'circle_view') throw new Error('unexpected rpc call');
+      if (!['circle_view', 'octra_circleViewAuth'].includes(op)) throw new Error('unexpected rpc call');
       const [id, method, args] = params;
       const read = () => hosts.get(id).viewJson(method, args);
       return { result: { result: hook.read ? hook.read(id, method, read) : read() } };
@@ -914,12 +1006,12 @@ test('EVM and Solana wallets enforce create-only CAS, support import, read calls
     assert.equal(p2.simulation_ok, true);
     assert.equal((await pingSession(sockPath)).pending_approvals, 2);
 
-    const ex1 = await sessionCall('wallet_approve', { id: 1 }, sockPath);
+    const ex1 = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 1 }, sockPath);
     assert.equal(ex1.proposal.status, 'executed');
     assert.equal(ex1.proposal.result.tx_hash, '0x' + 'ab'.repeat(32));
     assert.ok(broadcasts[0].raw.startsWith('0x02'));
 
-    const ex2 = await sessionCall('wallet_approve', { id: 2 }, sockPath);
+    const ex2 = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 2 }, sockPath);
     assert.equal(ex2.proposal.status, 'executed');
     assert.equal(ex2.proposal.result.tx_hash, 'SolSigMock111111111111111111111111111111111');
     assert.equal(broadcasts.length, 2);
@@ -996,7 +1088,7 @@ test('built-in primary octra wallet and natural-language intents cover OCT trans
     assert.equal(pSend.result.simulation_ok, true);
     assert.equal(transfers.length, 0);
 
-    const exSend = await sessionCall('wallet_approve', { id: 1 }, sockPath);
+    const exSend = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 1 }, sockPath);
     assert.equal(exSend.proposal.status, 'executed');
     assert.equal(transfers.length, 1);
     assert.deepEqual(transfers[0], { to: bobW.address, raw: '2000000' });
@@ -1006,16 +1098,16 @@ test('built-in primary octra wallet and natural-language intents cover OCT trans
     assert.equal(pCall.result.proposal_id, 2);
     assert.equal(pCall.result.op, 'circle_call');
     assert.equal(pCall.result.method, 'set_read_only');
-    const exCall = await sessionCall('wallet_approve', { id: 2 }, sockPath);
+    const exCall = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 2 }, sockPath);
     assert.equal(exCall.proposal.status, 'executed');
     assert.equal(exCall.proposal.result.op, 'circle_call');
 
     const pSign = await sessionCall('intent_run', { intent: 'sign with octra: Verify Circle ownership', agent: 'agy' }, sockPath);
     assert.equal(pSign.requires_approval, true);
     assert.equal(pSign.result.proposal_id, 3);
-    const exSign = await sessionCall('wallet_approve', { id: 3 }, sockPath);
+    const exSign = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 3 }, sockPath);
     assert.equal(exSign.proposal.status, 'executed');
-    assert.equal(exSign.proposal.result.scheme, 'octra-ed25519');
+    assert.equal(exSign.proposal.result.scheme, 'octra-offchain-ed25519-v1');
     assert.equal(exSign.proposal.result.address, primaryW.address);
 
     const hfRes = await sessionCall('intent_run', { intent: 'handoff to codex: Verify cross-chain routing', agent: 'claude' }, sockPath);
@@ -1069,7 +1161,7 @@ test('loadLocalConfig auto-migrates legacy ~/.octra-cloud/config.json into ~/.oc
   }
 });
 
-test('runResourceCompute submits signed intent, polls with signed compute_read, handles epoch validator refresh, and verifies quorum certificate', async () => {
+test('runResourceCompute submits signed intent, polls with signed compute_read, requires a pinned network and validator set, and verifies quorum certificate', async () => {
   const cryptoMod = await import('node:crypto');
   const callerW = generateWallet();
   const signer = new Signer(new Rpc('https://offline.invalid'), callerW);
@@ -1119,16 +1211,16 @@ test('runResourceCompute submits signed intent, polls with signed compute_read, 
   let submittedParams = null;
   let proofCalls = 0;
   const proofInitial = buildProof(0n);
-  const proofRotated = buildProof(100n);
 
   const mockRpc = {
+    network: 'devnet',
     async call(method, params) {
       if (method === 'node_status') {
         return { result: { head_epoch: headEpoch, state_root: stateRoot } };
       }
       if (method === 'octra_validatorSetProof') {
         proofCalls += 1;
-        return { result: proofCalls === 1 ? proofInitial : proofRotated };
+        return { result: proofInitial };
       }
       if (method === 'octra_circleComputeSubmit') {
         submittedParams = params[0];
@@ -1157,7 +1249,7 @@ test('runResourceCompute submits signed intent, polls with signed compute_read, 
           chain_id: 'octra-devnet-9871-cluster',
           epoch_id: '5001',
           expires_epoch: submittedParams.valid_until,
-          validator_set_root: proofRotated.validator_set_hash,
+          validator_set_root: proofInitial.validator_set_hash,
           selection_root: selection.root,
           circle_id: circleId,
           state_root: stateRoot,
@@ -1222,7 +1314,7 @@ test('runResourceCompute submits signed intent, polls with signed compute_read, 
   };
 
   const phases = [];
-  const res = await runResourceCompute({
+  const config = {
     rpc: mockRpc,
     signer,
     circleId,
@@ -1234,7 +1326,13 @@ test('runResourceCompute submits signed intent, polls with signed compute_read, 
     executorRoot,
     pollIntervalMs: 5,
     onStatus: (s) => phases.push(s.phase)
-  });
+  };
+  await assert.rejects(runResourceCompute(config), /validator-set-hash/);
+  assert.equal(proofCalls, 0);
+  const pinned = { ...config, expectedValidatorSetHash: proofInitial.validator_set_hash };
+  await assert.rejects(runResourceCompute({ ...pinned, rpc: { ...mockRpc, network: 'mainnet' } }), /chain/i);
+  assert.equal(submittedParams, null);
+  const res = await runResourceCompute(pinned);
   assert.equal(res.verified, true);
   assert.equal(res.text, 'hello from verified resource compute');
   assert.equal(pollCount, 2);
@@ -1277,7 +1375,7 @@ test('CLI octra model set/show/clear and approval-gated octra compute work clean
     }
   };
   const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
-  const env = { HOME: tmpDir, OCTRA_HOME: tmpDir, OCTRA_SOCK: sockPath, PATH: process.env.PATH };
+  const env = { HOME: tmpDir, OCTRA_HOME: tmpDir, OCTRA_SOCK: sockPath, OCTRA_OWNER_TOKEN: srv.ownerToken, PATH: process.env.PATH };
   const execFileAsync = promisify(execFile);
   const runCli = async (...args) => {
     const r = await execFileAsync(process.execPath, [path.join(ROOT, 'cli', 'cloud.mjs'), ...args], {

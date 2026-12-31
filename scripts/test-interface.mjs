@@ -146,9 +146,14 @@ test('small reviews can be paged through to the final byte, with cancel selected
     assert.match(screen, /\[cancel\]/);
     assert.equal(app.dialog.index, 0);
     assert.match(screen, /preview|demo/);
-    app.dialog.scroll = app.dialog.maxScroll;
-    screen = frame(app, t, w, h).join('\n');
-    assert.ok(screen.includes('fee') || screen.includes('fe\ne'));
+    let pages = screen;
+    while (app.dialog.scroll < app.dialog.maxScroll) {
+      app.dialog.scroll = Math.min(app.dialog.maxScroll, app.dialog.scroll + Math.max(1, app.dialog.pageSize - 1));
+      pages += '\n' + frame(app, t, w, h).join('\n');
+    }
+    assert.ok(pages.includes('fee') || pages.includes('fe\ne'));
+    assert.ok(rows.findIndex(([label]) => label === 'fee estimate') < rows.findIndex(([label]) => label === 'call data'));
+    assert.ok(pages.includes('reason'));
   }
 });
 
@@ -266,11 +271,11 @@ test('passive views leave expiry alone, a replacement session refuses a stale se
     assert.equal(next.expires_at, first.expires_at);
     const { proposal_id: id } = await sessionCall('wallet_propose_sign', { name: 'sample', message: 'example' });
     await assert.rejects(sessionCall('wallet_approve', { id, session_id: 'previous' }), /session changed/);
-    const request = sessionCall('wallet_approve', { id, session_id: first.session_id });
+    const request = sessionCall('wallet_approve', { id, session_id: first.session_id, owner_token: server.ownerToken });
     try {
       for (let i = 0; i < 50 && !count; i++) await delay(4);
       assert.equal(count, 1);
-      await assert.rejects(sessionCall('wallet_approve', { id }), /processing/);
+      await assert.rejects(sessionCall('wallet_approve', { id, owner_token: server.ownerToken }), /processing/);
     } finally { complete(); }
     assert.equal((await request).proposal.status, 'executed');
     assert.equal(count, 1);
@@ -401,7 +406,7 @@ test('CLI, SDK and MCP interoperate through the same disposable owner review que
     async signWalletMessage() { count++; return { signature: 'mock-only' }; }
   };
   const server = await startSessionServer(client, { sockPath: process.env.OCTRA_SOCK });
-  const env = { HOME: home, OCTRA_HOME: home, OCTRA_SOCK: process.env.OCTRA_SOCK, PATH: '' };
+  const env = { HOME: home, OCTRA_HOME: home, OCTRA_SOCK: process.env.OCTRA_SOCK, OCTRA_OWNER_TOKEN: server.ownerToken, PATH: '' };
   async function run(...args) {
     const result = await call(process.execPath, [cli, ...args], { env, timeout: 3000 });
     assert.doesNotMatch(result.stdout, /\x1b/);

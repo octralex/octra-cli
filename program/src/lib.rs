@@ -5,15 +5,16 @@ use core::slice;
 
 const REQ_MAGIC: &[u8; 5] = b"OCWR1";
 const RES_MAGIC: &[u8; 5] = b"OCWS1";
-const NOTE_BUCKET: u32 = 16;
+const NOTE_BUCKET: u32 = 7;
 const MEMBER_BUCKET: u32 = 64;
+const MAX_SCAN: u32 = 256;
 const MAX_CTX_PAYLOAD: usize = 24576;
 const MAX_HANDOFF_PAYLOAD: usize = 16384;
 const MAX_NOTE_PAYLOAD: usize = 8192;
 const MAX_SECRET_META: usize = 2048;
 const MAX_SECRET_PAYLOAD: usize = 16384;
 const MAX_BLOB_PAYLOAD: usize = 49152;
-const MAX_WRAP_LEN: usize = 512;
+const MAX_WRAP_LEN: usize = 640;
 const MAX_VAULT_LEN: usize = 400;
 const MAX_EPOCH: u32 = 10000;
 
@@ -220,6 +221,18 @@ fn w_jk(k: *const i8) {
 #[inline(never)]
 fn w_jopen() { w_new(); w_u8(b'{'); }
 #[inline(never)]
+fn w_jopen_cap(cap: usize) { w_reset(cap); w_u8(b'{'); }
+#[inline(always)]
+fn heap_mark() -> usize { unsafe { HEAP_POS } }
+#[inline(always)]
+fn heap_restore(mark: usize) {
+    unsafe {
+        if W_PTR.is_null() || (W_PTR as usize).saturating_add(W_CAP) <= mark {
+            HEAP_POS = mark;
+        }
+    }
+}
+#[inline(never)]
 fn w_jclose() { w_u8(b'}'); write_w(); }
 #[inline(never)]
 fn w_ju(k: *const i8, v: u64) { w_jk(k); w_dec(v); }
@@ -414,9 +427,13 @@ fn k_put_sl(val: Sl, tracked: bool) -> bool {
         let kp = ptr::addr_of!(KBUF) as *const u8 as i32;
         let kl = KLEN as i32;
         let vlen = sl_len(val);
+        let prev = if tracked { host_kv_get_len(kp, kl) } else { -1 };
+        if host_kv_put(kp, kl, sl_ptr(val) as i32, vlen as i32) != 0 {
+            ERR = 60;
+            return false;
+        }
         if tracked {
             let m = meta_mut();
-            let prev = host_kv_get_len(kp, kl);
             if prev < 0 {
                 m.kv_entries = m.kv_entries.saturating_add(1);
                 m.kv_bytes = m.kv_bytes.saturating_add((KLEN + vlen) as u64);
@@ -425,7 +442,7 @@ fn k_put_sl(val: Sl, tracked: bool) -> bool {
                 m.kv_bytes = if new >= old { m.kv_bytes.saturating_add(new - old) } else { m.kv_bytes.saturating_sub(old - new) };
             }
         }
-        if host_kv_put(kp, kl, sl_ptr(val) as i32, vlen as i32) == 0 { true } else { ERR = 60; false }
+        true
     }
 }
 #[inline(never)]
@@ -463,7 +480,7 @@ fn parse_request(raw: Sl) -> bool {
     if len < 9 || !sl_eq(sl_sub(raw, 0, 5), sl_of(REQ_MAGIC)) { return false; }
     let mlen = unsafe { u16::from_be_bytes([*p.add(5), *p.add(6)]) as usize };
     let mut off = 7;
-    if off + mlen + 2 > len { return false; }
+    if mlen + 2 > len.saturating_sub(off) { return false; }
     unsafe { REQ_METH = sl_sub(raw, off, off + mlen); }
     off += mlen;
     let pcnt = unsafe { u16::from_be_bytes([*p.add(off), *p.add(off + 1)]) as usize };
@@ -472,11 +489,11 @@ fn parse_request(raw: Sl) -> bool {
     unsafe { REQ_PCNT = pcnt; }
     let mut i = 0;
     while i < pcnt {
-        if off + 5 > len { return false; }
+        if 5 > len.saturating_sub(off) { return false; }
         let tag = unsafe { *p.add(off) };
         let plen = unsafe { u32::from_be_bytes([*p.add(off + 1), *p.add(off + 2), *p.add(off + 3), *p.add(off + 4)]) as usize };
         off += 5;
-        if off + plen > len { return false; }
+        if plen > len.saturating_sub(off) { return false; }
         unsafe {
             *(ptr::addr_of_mut!(REQ_PTAG) as *mut u8).add(i) = tag;
             *(ptr::addr_of_mut!(REQ_PDAT) as *mut Sl).add(i) = sl_sub(raw, off, off + plen);
@@ -739,15 +756,27 @@ fn is_pw_wrap(s: Sl) -> bool {
 #[inline(never)]
 fn is_member_wrap(s: Sl) -> bool {
     let n = sl_len(s);
-    if n < 96 || n > MAX_WRAP_LEN || !sl_eq(sl_sub(s, 0, 3), c_sl(c"W1:".as_ptr())) { return false; }
+    if n < 96 || n > MAX_WRAP_LEN { return false; }
+    if !sl_eq(sl_sub(s, 0, 3), c_sl(c"W2:".as_ptr())) { return false; }
     let p = sl_ptr(s);
-    let mut colon = 3;
-    while colon < n {
-        if unsafe { *p.add(colon) } == b':' { break; }
-        colon += 1;
+    let mut colons = [0usize; 3];
+    let mut found = 0usize;
+    let mut i = 3;
+    while i < n {
+        if unsafe { *p.add(i) } == b':' {
+            if found >= 3 { return false; }
+            colons[found] = i;
+            found += 1;
+        }
+        i += 1;
     }
-    if colon <= 40 || colon + 40 >= n { return false; }
-    is_b64_chars(sl_sub(s, 3, colon)) && is_b64_chars(sl_sub(s, colon + 1, n))
+    if found != 3 { return false; }
+    let p0 = sl_sub(s, 3, colons[0]);
+    let p1 = sl_sub(s, colons[0] + 1, colons[1]);
+    let p2 = sl_sub(s, colons[1] + 1, colons[2]);
+    let p3 = sl_sub(s, colons[2] + 1, n);
+    sl_len(p0) >= 40 && sl_len(p1) >= 40 && sl_len(p2) >= 40 && sl_len(p3) >= 80
+        && is_b64_chars(p0) && is_b64_chars(p1) && is_b64_chars(p2) && is_b64_chars(p3)
 }
 
 #[inline(never)]
@@ -956,7 +985,7 @@ fn require_member(caller: Sl, allow_arch: bool, allow_ro: bool) -> bool {
 
 #[inline(never)]
 fn require_admin(caller: Sl, allow_arch: bool) -> bool {
-    if !require_member(caller, allow_arch, true) { return false; }
+    if !require_member(caller, allow_arch, false) { return false; }
     if sl_eq(caller, meta_mut().owner) || unsafe { MEM.role } >= 1 { return true; }
     err(190); false
 }
@@ -1061,7 +1090,7 @@ struct Note {
     payload: Sl,
 }
 const EMPTY_NOTE: Note = Note { seq: 0, created: 0, author: EMPTY, payload: EMPTY };
-static mut NOTES: [Note; 16] = [EMPTY_NOTE; 16];
+static mut NOTES: [Note; 7] = [EMPTY_NOTE; 7];
 fn notes_slice(cnt: usize) -> &'static [Note] {
     unsafe { slice::from_raw_parts(ptr::addr_of!(NOTES) as *const Note, cnt) }
 }
@@ -1074,7 +1103,7 @@ fn load_notes_bucket(hid: u32, bucket: u32) -> i32 {
     k_pair(b'r', hid, bucket);
     if !r_kv() { return 0; }
     let n = r_u16() as usize;
-    if !r_ok() || n > 16 { err(62); return -1; }
+    if !r_ok() || n > (NOTE_BUCKET as usize) { err(62); return -1; }
     for it in notes_mut(n).iter_mut() {
         *it = Note { seq: r_u32(), created: r_u64(), author: r_bs(), payload: r_bs() };
         if !r_ok() { err(62); return -1; }
@@ -1093,7 +1122,7 @@ fn append_handoff_note_inner(hid: u32, seq: u32, ep: u64, author: Sl, payload: S
         if rlen < 2 { err(62); return false; }
         let rp = sl_ptr(raw);
         let cnt = unsafe { u16::from_le_bytes([*rp, *rp.add(1)]) };
-        if cnt >= 16 { err(62); return false; }
+        if cnt >= (NOTE_BUCKET as u16) { err(62); return false; }
         w_reset(rlen + 80 + sl_len(payload));
         w_u16(cnt + 1);
         w_s(sl_sub(raw, 2, rlen));
@@ -1299,7 +1328,7 @@ fn handle_update() {
         }
 
         1 => {
-            if !require_member(caller, false, true) { return; }
+            if !require_member(caller, false, false) { return; }
             let (handle, vault) = (p_t(0), p_t(1));
             if !ok() { return; }
             if !save_vault_kv(caller, handle, vault, false) { return; }
@@ -1356,7 +1385,7 @@ fn handle_update() {
         }
 
         4 => {
-            if !require_admin(caller, false) { return; }
+            if !require_owner(caller, false) { return; }
             let (target_ep, lines) = (p_u32(0), p_b(1));
             if !ok() { return; }
             if target_ep == 0 || target_ep > m.key_epoch { return err(221); }
@@ -1371,6 +1400,7 @@ fn handle_update() {
                 let addr = sl_sub(line, 0, sp);
                 let wrap = trim(sl_sub(line, sp, ln));
                 if !is_valid_addr(addr) || !is_member_wrap(wrap) { return err(223); }
+                if !is_member_allowed(addr) { return err(201); }
                 k_num_sl(b'W', target_ep, addr);
                 if !k_put_sl(wrap, true) { return; }
                 cnt += 1;
@@ -1389,6 +1419,9 @@ fn handle_update() {
             if !is_hex_tag(new_salt, 16, 64) { return err(111); }
             if !sl_empty(new_em) && !require_e2e3(new_em, m.key_epoch, 2048) { return; }
             let mut pos = 0; let mut cnt = 0u64;
+            let mut seen_lo: u64 = 0;
+            let mut seen_hi: u64 = 0;
+            if m.key_epoch > 128 { return err(222); }
             while pos <= sl_len(lines) {
                 let line = trim(next_part(lines, &mut pos, b'\n'));
                 if sl_empty(line) { continue; }
@@ -1399,11 +1432,19 @@ fn handle_update() {
                 let e_num = parse_u32_strict(sl_sub(line, 0, sp));
                 let wrap = trim(sl_sub(line, sp, ln));
                 if e_num == 0 || e_num > m.key_epoch || !is_pw_wrap(wrap) { return err(225); }
+                let bit = (e_num - 1) as u32;
+                if bit < 64 {
+                    if (seen_lo & (1u64 << bit)) != 0 { return err(225); }
+                    seen_lo |= 1u64 << bit;
+                } else {
+                    if (seen_hi & (1u64 << (bit - 64))) != 0 { return err(225); }
+                    seen_hi |= 1u64 << (bit - 64);
+                }
                 k_num(b'P', e_num);
                 if !k_put_sl(wrap, true) { return; }
                 cnt += 1;
             }
-            if cnt == 0 { return err(224); }
+            if cnt != (m.key_epoch as u64) { return err(224); }
             m.salt = new_salt;
             if !sl_empty(new_em) { m.enc_meta = new_em; }
             if save_meta() {
@@ -1535,8 +1576,9 @@ fn handle_update() {
             let (hid, payload) = (p_u32(0), p_b(1));
             if !ok() { return; }
             if hid == 0 || !load_handoff(hid) { return err(150); }
-            if !require_e2e3(payload, m.key_epoch, MAX_NOTE_PAYLOAD) { return; }
             let h = hnd_mut();
+            if h.status >= 2 { return err(151); }
+            if !require_e2e3(payload, m.key_epoch, MAX_NOTE_PAYLOAD) { return; }
             h.notes = h.notes.saturating_add(1);
             h.updated = ep;
             let seq = h.notes;
@@ -1556,8 +1598,10 @@ fn handle_update() {
             if hid == 0 || !load_handoff(hid) { return err(150); }
             if new_st != 0 && new_st != 2 && new_st != 3 { return err(153); }
             let h = hnd_mut();
-            let can_act = sl_eq(caller, m.owner) || u.role >= 1
-                || sl_eq(caller, h.author) || (!sl_empty(h.claimer) && sl_eq(caller, h.claimer));
+            let is_priv = sl_eq(caller, m.owner) || u.role >= 1;
+            if h.status >= 2 && !is_priv { return err(151); }
+            let active_claimer = h.status == 1 && !sl_empty(h.claimer) && sl_eq(caller, h.claimer) && h.lease_until > ep;
+            let can_act = is_priv || sl_eq(caller, h.author) || active_claimer;
             if !can_act { return err(155); }
             if !sl_empty(res_pl) && !require_e2e3(res_pl, m.key_epoch, MAX_HANDOFF_PAYLOAD) { return; }
 
@@ -1607,7 +1651,7 @@ fn handle_update() {
             if !require_owner(caller, false) { return; }
             let code_b64 = p_t(0);
             if !ok() { return; }
-            if sl_len(code_b64) < 16 { return err(241); }
+            if sl_len(code_b64) < 16 || !is_b64_chars(code_b64) { return err(241); }
             w_reset(sl_len(code_b64) + 340);
             w_c(c"{\"runtime\":\"wasm_v1\",\"privacy_class\":\"public\",\"browser_mode\":\"gateway_allowed\",\"resource_mode\":\"public_resources\",\"code_b64\":\"".as_ptr());
             w_s(code_b64);
@@ -1621,10 +1665,13 @@ fn handle_update() {
         }
 
         15 => {
-            if !require_owner(caller, true) { return; }
-            let (next, exp_seq) = (p_t(0), p_opt_i64(1, -1));
+            if !require_owner(caller, false) { return; }
+            let next = p_t(0);
+            let has_exp = unsafe { REQ_PCNT > 1 && *(ptr::addr_of!(REQ_PTAG) as *const u8).add(1) != 0 };
+            let exp_seq = if has_exp { p_i64(1) } else { -1 };
             if !ok() { return; }
-            if !is_valid_addr(next) { return err(231); }
+            if !is_valid_addr(next) || !sl_empty(m.next) || sl_eq(next, m.prev) { return err(231); }
+            if has_exp && exp_seq < 0 { return err(11); }
             if exp_seq >= 0 && m.write_seq != (exp_seq as u64) { return err(232); }
             m.next = next; m.archived = true;
             if save_meta() { emit_ev(c"ShardSealed".as_ptr(), next); write_s(next); }
@@ -1653,16 +1700,16 @@ fn handle_update() {
         }
 
         17 => {
-            if !require_member(caller, false, false) { return; }
+            if !require_owner(caller, false) { return; }
             let (sec_tag, exp_rev, kind, policy, flags, meta_pl, sec_pl) = (
                 p_t(0), p_i64(1), p_opt_u32(2, 0), p_opt_u32(3, 0), p_opt_u32(4, 0), p_b(5), p_b(6)
             );
             if !ok() { return; }
             if !is_hex_tag(sec_tag, 16, 64) || kind > 3 || policy > 2 || flags > 1 { return err(141); }
-            let is_admin = sl_eq(caller, m.owner) || u.role >= 1;
-            if (kind == 2 || policy == 2) && !is_admin { return err(190); }
+            if kind == 2 && policy != 0 { return err(190); }
             if !require_e2e3(meta_pl, m.key_epoch, MAX_SECRET_META) { return; }
             if !require_e2e3(sec_pl, m.key_epoch, MAX_SECRET_PAYLOAD) { return; }
+            if p_opt_u32(7, 0) != 2 || exp_rev < 0 { return err(190); }
 
             k_pref(b'K', sec_tag);
             let existing_sid = k_get_u32();
@@ -1679,7 +1726,7 @@ fn handle_update() {
                 if !k_put_u32(s.sid) { return; }
             } else {
                 if !load_secret(existing_sid) { return err(62); }
-                if (s.kind == 2 || s.policy == 0) && !is_admin { return err(190); }
+                if s.kind as u32 != kind || s.rev == u32::MAX { return err(190); }
                 if exp_rev >= 0 && (s.rev as i64) != exp_rev { return err(145); }
                 s.rev = s.rev.saturating_add(1);
                 s.kind = kind as u8; s.policy = policy as u8; s.flags = flags as u8;
@@ -1730,7 +1777,7 @@ fn handle_query() {
     match find_z(Q_METHODS, unsafe { REQ_METH }) {
         0 => {
             w_jopen();
-            w_js(c"version".as_ptr(), c_sl(c"octracloud-wasm/1.2".as_ptr()));
+            w_js(c"version".as_ptr(), c_sl(c"octracloud-wasm/1.3".as_ptr()));
             w_jb(c"initialized".as_ptr(), m.initialized);
             w_jb(c"archived".as_ptr(), m.archived);
             w_jb(c"read_only".as_ptr(), m.read_only);
@@ -1756,15 +1803,27 @@ fn handle_query() {
 
         1 => {
             let addr = p_ot(0);
+            let from_ep = p_opt_u32(1, 1).max(1);
+            let ep_limit = p_opt_u32(2, 128).clamp(1, 256);
             let allowed = if sl_empty(addr) { false } else { is_member_allowed(addr) };
-            w_jopen();
+            w_jopen_cap(65536);
             w_j32(c"key_epoch".as_ptr(), m.key_epoch);
             w_js(c"salt".as_ptr(), m.salt);
             w_jb(c"allowed".as_ptr(), allowed);
+            let end_ep = from_ep.saturating_add(ep_limit).saturating_sub(1).min(m.key_epoch);
+            let mut next_ep: u32 = if end_ep < m.key_epoch { end_ep + 1 } else { 0 };
+            let mark = heap_mark();
             w_jk(c"pw_wraps".as_ptr()); w_u8(b'[');
             let mut first = true;
-            let mut e = 1u32;
-            while e <= m.key_epoch {
+            let mut e = from_ep;
+            let mut pw_done = end_ep;
+            while e <= end_ep {
+                heap_restore(mark);
+                if !first && unsafe { W_LEN } >= 24576 {
+                    pw_done = e - 1;
+                    next_ep = e;
+                    break;
+                }
                 k_num(b'P', e);
                 let mut ok_k = false;
                 let w = k_get_sl(&mut ok_k);
@@ -1778,8 +1837,13 @@ fn handle_query() {
             w_jk(c"member_wraps".as_ptr()); w_u8(b'[');
             if !sl_empty(addr) && is_valid_addr(addr) {
                 let mut first_m = true;
-                let mut em = 1u32;
-                while em <= m.key_epoch {
+                let mut em = from_ep;
+                while em <= pw_done {
+                    heap_restore(mark);
+                    if !first_m && unsafe { W_LEN } >= 48000 {
+                        if next_ep == 0 || em < next_ep { next_ep = em; }
+                        break;
+                    }
                     k_num_sl(b'W', em, addr);
                     let mut ok_k = false;
                     let w = k_get_sl(&mut ok_k);
@@ -1791,6 +1855,7 @@ fn handle_query() {
                 }
             }
             w_u8(b']');
+            w_j32(c"next_epoch".as_ptr(), next_ep);
             w_jclose();
         }
 
@@ -1830,9 +1895,10 @@ fn handle_query() {
             let (page, limit) = (p_opt_u32(0, 1).max(1), p_opt_u32(1, 50).clamp(1, 50));
             let total = member_index_count();
             let offset = (page - 1).checked_mul(limit);
-            w_jopen();
+            w_jopen_cap(65536);
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_jk(c"members".as_ptr()); w_u8(b'[');
+            let mut truncated = false;
             if let Some(off) = offset {
                 if total > 0 && off < total {
                     let high = total - 1 - off;
@@ -1842,9 +1908,23 @@ fn handle_query() {
                     let mut cur_raw = EMPTY;
                     let u = unsafe { &mut *ptr::addr_of_mut!(MEM) };
                     let mut idx = high;
+                    let mut bucket_mark = heap_mark();
                     loop {
                         let b = idx / MEMBER_BUCKET;
-                        if b != cur_b { cur_b = b; k_num(b'U', b); let mut ok_k = false; cur_raw = k_get_sl(&mut ok_k); }
+                        if b != cur_b {
+                            heap_restore(bucket_mark);
+                            cur_b = b;
+                            k_num(b'U', b);
+                            let mut ok_k = false;
+                            cur_raw = k_get_sl(&mut ok_k);
+                            bucket_mark = heap_mark();
+                        } else {
+                            heap_restore(bucket_mark);
+                        }
+                        if !first && unsafe { W_LEN } >= 48000 {
+                            truncated = true;
+                            break;
+                        }
                         let slot = (idx % MEMBER_BUCKET) as usize * 47;
                         if slot + 47 <= sl_len(cur_raw) {
                             let addr = sl_sub(cur_raw, slot, slot + 47);
@@ -1857,7 +1937,9 @@ fn handle_query() {
                     }
                 }
             }
-            w_u8(b']'); w_jclose();
+            w_u8(b']');
+            w_jb(c"truncated".as_ptr(), truncated);
+            w_jclose();
         }
 
         5 => {
@@ -1882,16 +1964,26 @@ fn handle_query() {
             );
             let total = m.ctx_count;
             let start = if before_id > 0 { 0 } else { (page - 1).saturating_mul(limit) };
-            w_jopen();
+            w_jopen_cap(65536);
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_jk(c"contexts".as_ptr()); w_u8(b'[');
             let mut emitted: u32 = 0;
             let mut seen: u32 = 0;
+            let mut scanned: u32 = 0;
             let mut truncated = false;
             let mut last_id: u32 = 0;
             let mut has_more = false;
+            let mark = heap_mark();
             let mut cid = if before_id > 0 && before_id <= total { before_id - 1 } else if before_id > total { total } else { total };
             while cid > 0 {
+                if scanned >= MAX_SCAN {
+                    truncated = true;
+                    has_more = true;
+                    last_id = cid.saturating_add(1);
+                    break;
+                }
+                scanned += 1;
+                heap_restore(mark);
                 if load_ctx(cid) {
                     let c = ctx_mut();
                     let arch = (c.flags & 2) != 0;
@@ -1937,17 +2029,27 @@ fn handle_query() {
             );
             let total = m.handoff_count;
             let start = if before_id > 0 { 0 } else { (page - 1).saturating_mul(limit) };
-            w_jopen();
+            w_jopen_cap(65536);
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_ju(c"epoch".as_ptr(), ep);
             w_jk(c"handoffs".as_ptr()); w_u8(b'[');
             let mut emitted: u32 = 0;
             let mut seen: u32 = 0;
+            let mut scanned: u32 = 0;
             let mut truncated = false;
             let mut last_id: u32 = 0;
             let mut has_more = false;
+            let mark = heap_mark();
             let mut hid = if before_id > 0 && before_id <= total { before_id - 1 } else { total };
             while hid > 0 {
+                if scanned >= MAX_SCAN {
+                    truncated = true;
+                    has_more = true;
+                    last_id = hid.saturating_add(1);
+                    break;
+                }
+                scanned += 1;
+                heap_restore(mark);
                 if load_handoff(hid) {
                     let h = hnd_mut();
                     let expired = h.status == 1 && h.lease_until <= ep;
@@ -2041,6 +2143,7 @@ fn handle_query() {
         }
 
         11 => {
+            if !sl_eq(caller_sl(), m.owner) || !m.initialized { return err(190); }
             let q = p_t(0); if !ok() { return; }
             let sid = if is_hex_tag(q, 16, 64) {
                 k_pref(b'K', q);
@@ -2053,6 +2156,7 @@ fn handle_query() {
         }
 
         12 => {
+            if !sl_eq(caller_sl(), m.owner) || !m.initialized { return err(190); }
             let (page, limit, inc_arch, kind_f, before_id) = (
                 p_opt_u32(0, 1).max(1),
                 p_opt_u32(1, 30).clamp(1, 50),
@@ -2062,16 +2166,26 @@ fn handle_query() {
             );
             let total = m.secret_count;
             let start = if before_id > 0 { 0 } else { (page - 1).saturating_mul(limit) };
-            w_jopen();
+            w_jopen_cap(65536);
             w_j32(c"total".as_ptr(), total); w_j32(c"page".as_ptr(), page); w_j32(c"limit".as_ptr(), limit);
             w_jk(c"secrets".as_ptr()); w_u8(b'[');
             let mut emitted: u32 = 0;
             let mut seen: u32 = 0;
+            let mut scanned: u32 = 0;
             let mut truncated = false;
             let mut last_id: u32 = 0;
             let mut has_more = false;
+            let mark = heap_mark();
             let mut sid = if before_id > 0 && before_id <= total { before_id - 1 } else { total };
             while sid > 0 {
+                if scanned >= MAX_SCAN {
+                    truncated = true;
+                    has_more = true;
+                    last_id = sid.saturating_add(1);
+                    break;
+                }
+                scanned += 1;
+                heap_restore(mark);
                 if load_secret(sid) {
                     let s = sec_mut();
                     let arch = (s.flags & 1) != 0;

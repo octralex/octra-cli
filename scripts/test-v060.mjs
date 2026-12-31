@@ -462,7 +462,7 @@ test('Ctrl+G separates goes now vs can fetch later, ephemeral chat stays off dis
     assert.match(map['goes now'], /memory\/charter/);
     assert.match(map['can fetch later'], /public_rpc_hint/);
     assert.match(map['file warning'], /myapp/);
-    assert.match(map['on this mac'], /no project folder or shell access/);
+    assert.match(map['on this device'], /no project folder or shell access/);
 
     assert.equal(isEphemeralChat(), false);
     setEphemeralChat(true);

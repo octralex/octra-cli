@@ -1676,6 +1676,8 @@ test('v0.5.0 CLI model/agent subcommands work cleanly and never touch user confi
     return JSON.parse(res.stdout);
   };
   const show1 = run('model', 'show');
+  assert.equal(Object.keys(show1.agent_models)[0], 'local');
+  assert.equal(Object.keys(show1.agent_models).at(-1), 'onchain');
   assert.equal(show1.agent_models.claude, 'haiku');
   assert.equal(show1.agent_models.codex, 'low');
   assert.equal(show1.agent_models.onchain, 'coming soon');
@@ -2245,5 +2247,476 @@ test('v0.6.8 in-TUI /upgrade checks WASM version, upgrades in place, and migrate
     assert.equal(keychainCalls.length, 1);
     assert.equal(keychainCalls[0].circleId, circleId);
     assert.equal(keychainCalls[0].password, pw);
+  }
+});
+
+test('portal layout avoids collisions/clipping, keeps inputs in full-screen portal, newlines numbered lists, and uses zero semicolons', async () => {
+  const { portalSelectFrame, portalInputFrame } = await import('../lib/portal.mjs');
+  const t = theme({ NO_COLOR: '1' }, true, true);
+
+  for (const [w, h] of [[80, 24], [100, 30], [140, 36]]) {
+    const welcome = portalFrame({ mode: 'setup', version: '0.7.0', choice: 0 }, t, w, h).map(plain);
+    const joined = welcome.join('\n');
+    assert.equal(joined.includes(';'), false, 'no semicolons in welcome at ' + w + 'x' + h);
+    assert.match(joined, /create or resume workspace\s{3,}generate or import a wallet/, 'gap between label and detail at ' + w + 'x' + h);
+    assert.match(joined, /restore or join a circle\s{3,}recovery file or circle ID \+ password/, 'unclipped detail at ' + w + 'x' + h);
+    for (const row of welcome) assert.ok(width(row) <= w, 'welcome width within ' + w);
+  }
+
+  const fundScreen = portalSelectFrame({
+    title: 'fund your octra wallet',
+    subtitle: 'send at least 2 OCT (5 OCT recommended) or bridge wOCT from ethereum.',
+    body: ['deployment starts only after OCT arrives and you review fees and confirm.'],
+    fields: [
+      ['network', 'octra mainnet (real OCT)'],
+      ['octra address', 'oct857CQvk6kEvXugkxrhG6cDWjA7rvRr9M9trtQypBjrXF'],
+      ['minimum', '2 OCT (5 OCT recommended)'],
+      ['bridge app', 'https://bridge.octra.org/'],
+      ['sending guide', 'https://docs.octra.org/user-docs/sending-transactions/']
+    ],
+    choices: [
+      { value: 'wait', label: 'wait for OCT arrival', hint: 'poll balance every 3s until funded' },
+      { value: 'bridge', label: 'bridge wOCT from ethereum', hint: 'bridge steps and optional ETH check' },
+      { value: 'copy', label: 'copy octra address', hint: 'single field to system clipboard' },
+      { value: 'pause', label: 'pause setup', hint: 'wallet stays saved locally, resume anytime' }
+    ],
+    index: 0,
+    version: '0.7.0',
+    network: 'mainnet'
+  }, t, 120, 32).map(plain);
+  const fundText = fundScreen.join('\n');
+  assert.equal(fundText.includes(';'), false);
+  assert.match(fundText, /minimum\s{3,}2 OCT \(5 OCT recommended\)/);
+  assert.match(fundText, /bridge wOCT from ethereum\s{3,}bridge steps and optional ETH check/);
+  assert.match(fundText, /pause setup\s{3,}wallet stays saved locally, resume anytime/);
+
+  const bridgeScreen = portalSelectFrame({
+    title: 'bridge wOCT -> OCT on mainnet',
+    subtitle: 'bridge wOCT from ethereum directly to your new octra wallet address.',
+    body: [
+      '1. open the official bridge app with your ethereum wallet.',
+      '2. enter the octra destination address below and bridge at least 5 OCT.',
+      '3. return here to wait for arrival.'
+    ],
+    fields: [
+      ['target address', 'oct857CQvk6kEvXugkxrhG6cDWjA7rvRr9M9trtQypBjrXF'],
+      ['bridge app', 'https://bridge.octra.org/'],
+      ['bridging docs', 'https://docs.octra.org/oct-docs/bridging/'],
+      ['contracts', 'https://docs.octra.org/oct-docs/contract-addresses/']
+    ],
+    choices: [
+      { value: 'wait', label: 'wait for OCT arrival', hint: 'poll your octra balance for bridged OCT' },
+      { value: 'check_evm', label: 'check ETH / base balance', hint: 'read-only check, no private key needed' },
+      { value: 'copy', label: 'copy target address', hint: 'paste as destination in bridge.octra.org' },
+      { value: 'back', label: 'back to funding options', hint: 'return to previous screen' }
+    ],
+    index: 0,
+    version: '0.7.0',
+    network: 'mainnet'
+  }, t, 120, 32).map(plain);
+  const line1 = bridgeScreen.findIndex(r => r.includes('1. open the official bridge app'));
+  const line2 = bridgeScreen.findIndex(r => r.includes('2. enter the octra destination address'));
+  const line3 = bridgeScreen.findIndex(r => r.includes('3. return here to wait for arrival.'));
+  assert.ok(line1 > 0 && line2 > line1 && line3 > line2, 'numbered steps each start on a new line');
+  assert.match(bridgeScreen.join('\n'), /target address\s{3,}oct857CQvk6kEvXugkxrhG6cDWjA7rvRr9M9trtQypBjrXF/);
+  assert.match(bridgeScreen.join('\n'), /check ETH \/ base balance\s{3,}read-only check, no private key needed/);
+
+  const inputScreen = portalInputFrame({
+    title: 'name your workspace',
+    subtitle: 'encrypted client-side inside your circle metadata.',
+    fields: [['network', 'octra mainnet (real OCT)']],
+    label: 'workspace name',
+    defaultValue: 'my octra workspace',
+    inputState: field('alex'),
+    version: '0.7.0',
+    network: 'mainnet'
+  }, t, 120, 32).map(plain);
+  const inputText = inputScreen.join('\n');
+  assert.match(inputText, /octra cli/);
+  assert.match(inputText, /name your workspace/);
+  assert.match(inputText, /workspace name\s+▸\s+alex/);
+  assert.match(inputText, /enter continue/);
+  assert.equal(inputText.includes(';'), false);
+});
+
+test('one alternate screen spans setup, password entry, progress and workspace', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { enterScreen, holdScreen, screenActive, screenPainter } = await import('../lib/terminal.mjs');
+  const signals = ['exit', 'SIGINT', 'SIGHUP', 'SIGTERM'];
+  const listeners = () => signals.map(sig => process.listenerCount(sig));
+  for (const wasRaw of [false, true]) {
+    const before = listeners();
+    let data = '';
+    const stdin = Object.assign(new EventEmitter(), {
+      isRaw: wasRaw, setRawMode(v) { this.isRaw = v; }, pause() {}, resume() {}
+    });
+    const stdout = { write(chunk) { data += chunk; } };
+    const release = holdScreen({ stdin, stdout });
+    try {
+      const paint = screenPainter(stdout, theme(modes[0], true, true));
+      for (const text of ['welcome', 'choose network', 'working', 'desktop']) {
+        const leave = enterScreen(() => {}, { stdin, stdout, mouse: text === 'desktop' });
+        paint([text], 79, 24);
+        leave();
+        leave();
+        assert.equal(stdin.listenerCount('data'), 0);
+        assert.ok(screenActive(stdout) && stdin.isRaw);
+        assert.equal(screenPainter(stdout), paint);
+        assert.ok(!data.includes('\x1b[?1049l'));
+      }
+      assert.equal((data.match(/\x1b\[2J/g) || []).length, 1);
+    } finally {
+      release();
+      release();
+    }
+    assert.equal((data.match(/\x1b\[\?1049h/g) || []).length, 1);
+    assert.equal((data.match(/\x1b\[\?1049l/g) || []).length, 1);
+    assert.ok(data.endsWith('\x1b[?25h\x1b[?1049l'));
+    assert.doesNotMatch(data, /[\n\r]/);
+    assert.equal(stdin.isRaw, wasRaw);
+    assert.equal(screenActive(stdout), false);
+    assert.deepEqual(listeners(), before);
+  }
+});
+
+test('setup and workspace use the full terminal grid for navigation, inputs and selections', async () => {
+  const { portalInputFrame, portalSelectFrame, portalWaitFrame } = await import('../lib/portal.mjs');
+  const { geometry } = await import('../lib/screen-layout.mjs');
+  const app = demoWorkspace('test');
+  const fields = [['circle ID', 'oct' + 'K'.repeat(44)], ['session', 'this device']];
+  const choices = [{ value: 'back', label: 'back' }, { value: 'go', label: 'save', review: true }];
+  for (const env of [modes[0], modes[3], modes[8]]) {
+    const t = theme(env, true, true);
+    for (const [w, h] of sizes.filter(([w, h]) => w >= 20 && h >= 7)) {
+      const { rim, inner, margin, edge, inset } = geometry(w, h);
+      const state = { title: 'test', fields, version: 'test', network: 'devnet' };
+      const draws = [
+        portalFrame({ ...state, mode: 'setup', choice: 1 }, t, w, h),
+        portalFrame({ ...state, mode: 'unlock', field: field('') }, t, w, h),
+        portalInputFrame({ ...state, label: 'name' }, t, w, h),
+        portalSelectFrame({ ...state, choices, index: 1 }, t, w, h),
+        portalWaitFrame({ ...state, status: 'checking 1 / 3' }, t, w, h)
+      ];
+      for (const type of ['pick', 'find', 'confirm', 'info', 'input']) {
+        app.dialog = { ...state, type, index: 0, options: choices,
+          field: ['input', 'find'].includes(type) ? field('abc') : null };
+        draws.push(frame(app, t, w, h));
+        assert.deepEqual(app.targets, []);
+      }
+      for (const lines of draws) {
+        assert.equal(lines.length, h);
+        assert.ok(lines.every(l => width(l) <= w && !/[\r\n]/.test(l)));
+        if (h >= 12) {
+          const rail = ' '.repeat(margin) + t.lineChar.repeat(inner);
+          assert.equal(plain(lines[rim + 1]), rail);
+          assert.equal(plain(lines[h - rim - 2]), rail);
+          if (lines !== draws[0] && lines !== draws[1]) {
+            const title = plain(lines[edge + inset]);
+            assert.equal(title.length - title.trimStart().length, margin);
+          }
+          if (lines === draws[0] || lines === draws[3] || lines === draws[5]) {
+            assert.ok(lines.slice(edge, -edge).some(row => plain(row).includes(t.arrow) && width(row) === w - margin));
+          }
+        }
+      }
+    }
+  }
+});
+
+test('paging keeps the final funding fields readable on short displays', async () => {
+  const { portalSelectFrame, portalInputFrame } = await import('../lib/portal.mjs');
+  const t = theme(modes[0], true, true);
+  for (const [w, h] of [[20, 7], [26, 10], [39, 12], [79, 24]]) {
+    for (const draw of [portalSelectFrame, portalInputFrame]) {
+      const state = { title: 'review', review: true, index: 1, inputState: field('YES'), label: 'type YES',
+        choices: [{ label: 'pause' }, { label: 'confirm', review: true }],
+        body: Array.from({ length: 32 }, (_, i) => 'item-' + (100 + i)),
+        fields: [['network', 'devnet'], ['estimated fee', '0.3 OCT'], ['remaining', 'final marker']] };
+      const metrics = {};
+      let seen = '';
+      for (;;) {
+        const rows = draw(state, t, w, h, metrics);
+        const text = rows.map(plain).join('\n');
+        seen += '\n' + text;
+        assert.ok(metrics.pageSize >= 1 && metrics.pageStep >= 1 && metrics.pageStep <= metrics.pageSize);
+        if (draw === portalInputFrame) assert.ok(text.includes(CURSOR) && text.includes('YES'));
+        else assert.match(text, /confirm/);
+        if (metrics.lastPage === metrics.scroll) break;
+        assert.match(text, /enter/);
+        state.scroll = metrics.scroll + metrics.pageStep;
+      }
+      for (const line of [...state.body, '0.3 OCT', 'final marker']) assert.ok(seen.includes(line), line);
+    }
+  }
+});
+
+test('menu focus moves without shifting neighboring rows or losing long labels', async () => {
+  const { portalSelectFrame } = await import('../lib/portal.mjs');
+  const t = theme(modes[0], true, true);
+  const choices = [
+    { label: 'first', hint: 'no changes' },
+    { label: 'second', hint: 'review what your agent will receive before sending a message' },
+    { label: 'third', note: 'more information '.repeat(8) + 'end' }
+  ];
+  for (const [w, h] of [[31, 12], [39, 14], [79, 24], [133, 36]]) {
+    let firstRow;
+    for (const index of choices.keys()) {
+      const rows = portalSelectFrame({ title: 'review setup', choices, index }, t, w, h).map(plain);
+      const top = rows.findIndex(l => l.includes('1  first'));
+      assert.ok(top > 0);
+      firstRow ??= top;
+      assert.equal(top, firstRow);
+      const stride = h >= 24 ? 2 : 1;
+      assert.ok(rows[top + index * stride].includes(t.arrow));
+      if (stride === 2) assert.equal(rows[top + 1].trim(), '');
+    }
+  }
+});
+
+test('the waiting indicator appears once and password fields stay masked through resizes', async () => {
+  const { portalInputFrame, portalWaitFrame } = await import('../lib/portal.mjs');
+  const t = theme(modes[0], true, true);
+  for (const [w, h] of sizes.filter(([w, h]) => w >= 20 && h >= 7)) {
+    const stats = {};
+    const waiting = { title: 'checking balance', status: '1.25 / 2 OCT · checking every 3s', spin: 0 };
+    portalWaitFrame(waiting, t, w, h, stats);
+    const text = portalWaitFrame({ ...waiting, scroll: stats.lastPage }, t, w, h).map(plain).join('\n');
+    assert.equal(text.split('◐').length - 1, 1);
+    const draw = value => portalInputFrame({ title: 'unlock', mask: true, label: 'workspace password',
+      inputState: field(value), body: ['check your details'] }, t, w, h).map(plain);
+    const shown = draw('sample-secret-phrase'.repeat(7));
+    assert.doesNotMatch(shown.join('\n'), /sample|phrase|secret/);
+    assert.equal(shown.findIndex(s => s.includes(CURSOR)), draw('').findIndex(s => s.includes(CURSOR)));
+  }
+});
+
+test('compact lists retain useful values and clearly label pending approvals', () => {
+  const app = demoWorkspace('test');
+  app.feed = exampleChat();
+  const t = theme(modes[0], true, true);
+  app.tab = 'wallets';
+  const wallet = frame(app, t, 39, 12).map(plain).join('\n');
+  assert.match(wallet, /public balance +38\.24 OCT/);
+  app.tab = 'secrets';
+  assert.match(frame(app, t, 39, 12).map(plain).join('\n'), /access +env-only/);
+  app.tab = 'home';
+  const tiny = frame(app, t, 20, 7).map(plain).join('\n');
+  assert.match(tiny, /review #8\s+send 2\.5 OCT/);
+});
+
+test('word wrapping preserves intentional breaks and never adds whitespace-only lines', () => {
+  for (let w = 2; w < 60; w++) {
+    const token = 'x'.repeat(w);
+    assert.deepEqual(wrap(token + '    ' + token, w), [token, token]);
+    assert.deepEqual(wrap(token + '\n\n' + token, w), [token, '', token]);
+    const exact = token + '  ' + '漢'.repeat(40) + ' café';
+    assert.equal(wrap(exact, w, true).join(''), exact);
+  }
+});
+
+test('short approval forms use one separator and one cancel hint', async () => {
+  const { portalInputFrame } = await import('../lib/portal.mjs');
+  for (const mode of [{ TERM: 'xterm-256color' }, { OCTRA_ASCII: '1', NO_COLOR: '1' }]) {
+    const t = theme(mode, true, true);
+    for (const h of [10, 12, 14, 18, 24, 32]) {
+      const opts = { title: 'review signature', subtitle: 'type YES to sign or leave blank to cancel.',
+        label: 'type YES', review: true, optional: true, details: () => Array(35).fill('details') };
+      const empty = portalInputFrame(opts, t, 79, h).map(line => plain(line).trim());
+      const filled = portalInputFrame({ ...opts, inputState: field('YES') }, t, 79, h).map(line => plain(line).trim());
+      assert.ok(empty.some(line => line.includes('enter/esc cancel')));
+      assert.ok(filled.some(line => line.includes('enter read more')));
+      for (const frame of [empty, filled]) {
+        assert.doesNotMatch(frame.join('\n'), /(?:─{8,}|-{8,})\n(?:─{8,}|-{8,})/);
+      }
+    }
+  }
+});
+
+test('the command guide keeps all 13 topics in place at 80 x 24', async () => {
+  const { portalSelectFrame } = await import('../lib/portal.mjs');
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  const choices = Array.from({ length: 13 }, (_, i) => ({ label: 'topic ' + i, value: i, hint: 'commands in this section' }));
+  let first;
+  for (let index = 0; index < choices.length; index++) {
+    const rows = portalSelectFrame({ title: 'command guide', subtitle: 'choose a topic or run octra help <topic> from the shell.',
+      choices, index }, t, 79, 24).map(plain);
+    const positions = choices.map((_, i) => rows.findIndex(row => row.includes('topic ' + i + ' ')));
+    assert.ok(positions.every(n => n >= 0));
+    assert.deepEqual(positions, first ||= positions);
+    assert.ok(rows[positions[index]].includes(t.arrow));
+  }
+});
+
+test('compact funding and recovery menus preserve context above their selection', async () => {
+  const { portalSelectFrame } = await import('../lib/portal.mjs');
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  const choices = ['watch for OCT', 'bridge wOCT', 'ask an agent', 'copy address', 'pause setup'].map(label => ({ label }));
+  for (const [index, choice] of choices.entries()) {
+    const metrics = {};
+    const state = { title: 'setup · step 5 of 6 · fund your octra wallet', network: 'mainnet',
+      subtitle: '2 OCT minimum · 5 OCT recommended', body: ['review the fee before deployment.'],
+      fields: [['octra address', 'oct' + 'A'.repeat(44)]], choices, index };
+    const lines = portalSelectFrame(state, t, 39, 12, metrics).map(plain);
+    assert.ok(metrics.pageSize >= 3);
+    assert.ok(lines.some(line => line.includes('2 OCT minimum') && line.includes('5 OCT recommended')));
+    assert.ok(lines.some(line => line.includes(choice.label) && line.includes(t.arrow)));
+  }
+});
+
+test('a long single-line draft marks both hidden ends without losing cursor context', () => {
+  for (const mode of [{ NO_COLOR: '1' }, { OCTRA_ASCII: '1' }, { TERM: 'xterm-256color', COLORTERM: 'truecolor' }]) {
+    const t = theme(mode, true, true);
+    const input = field('1234567890'.repeat(8));
+    const narrow = () => plain(inputLine(t, input, 21));
+    assert.ok(narrow().startsWith(t.more));
+    input.pos = 20;
+    assert.ok(narrow().startsWith(t.more) && narrow().endsWith(t.more));
+    assert.ok(narrow().includes('90' + CURSOR + '12'));
+    input.pos = 0;
+    assert.ok(narrow().startsWith(CURSOR) && narrow().endsWith(t.more));
+    input.text = 'word🍵编辑'.repeat(6);
+    for (let w = 4; w <= 40; w++) {
+      const encoded = inputLine(t, input, w, '', true);
+      assert.ok(width(encoded) <= w);
+      assert.doesNotMatch(plain(encoded), /word|编辑|🍵/);
+    }
+  }
+});
+
+test('errors stay out of shared chat without being counted as private messages', async () => {
+  const { chatExcerpt } = await import('../lib/chat.mjs');
+  const app = demoWorkspace('0.7.1');
+  app.feed = [{ kind: 'claude', text: 'draft ready' }, { kind: 'error', text: 'retry' }];
+  assert.equal(chatExcerpt(app.feed).skippedLocal, 0);
+  assert.doesNotMatch(chatPreview(app).description, /skipping/);
+  const draw = () => frame(app, theme({ NO_COLOR: '1' }, true, true), 153, 41).join('\n');
+  assert.doesNotMatch(draw(), /local skipped/);
+  app.feed.push({ kind: 'local', text: 'only here' });
+  assert.equal(chatExcerpt(app.feed).skippedLocal, 1);
+  assert.match(chatPreview(app).description, /skipping 1 local message\./);
+  assert.match(draw(), /1 local skipped/);
+  const local = chatExcerpt(app.feed, { includeLocal: true });
+  assert.equal(local.skippedLocal, 0);
+  assert.deepEqual(local.items.map(o => o.text), ['draft ready', 'only here']);
+});
+
+test('loading empty sections do not advertise creation until the read completes', () => {
+  const app = demoWorkspace('0.7.1');
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  for (const tab of ['handoffs', 'wallets', 'memory', 'secrets']) {
+    app.tab = tab;
+    app[tab] = [];
+    const footer = () => frame(app, t, 99, 26).map(plain).filter(Boolean).at(-1);
+    app.loading = true;
+    assert.doesNotMatch(footer(), /enter +(new|add)|n +(new|add)/);
+    app.loading = false;
+    assert.match(footer(), /enter +(new|add)/);
+  }
+});
+
+
+test('wide and portrait displays keep menus on the workspace grid and add space between choices', async () => {
+  const { portalSelectFrame, portalInputFrame, portalWaitFrame } = await import('../lib/portal.mjs');
+  const { geometry } = await import('../lib/screen-layout.mjs');
+  const choices = [{ label: 'devnet' }, { label: 'mainnet' }, { label: 'privacy' }];
+  const t = theme(modes[0], true, true);
+  const app = demoWorkspace('test');
+  for (const [w, h] of [[39, 44], [79, 24], [245, 70], [319, 12], [511, 120]]) {
+    const { edge, margin } = geometry(w, h);
+    const state = { title: 'choose network', choices, index: 0 };
+    const menu = portalSelectFrame(state, t, w, h).map(plain);
+    const first = menu.findIndex(l => l.includes('devnet'));
+    assert.ok(first >= edge);
+    assert.equal(menu[first].indexOf(t.arrow), margin);
+    assert.equal(width(menu[first]), w - margin);
+    assert.equal(menu[first + 1].trim(), '');
+    assert.ok(menu[first + 2].includes('mainnet'));
+    const active = portalSelectFrame({ ...state, index: 1 }, t, w, h).map(plain);
+    assert.equal(active[first + 2].indexOf(t.arrow), margin);
+    app.dialog = { type: 'pick', index: 0, title: 'choose network', options: choices };
+    const rows = frame(app, t, w, h).map(plain);
+    assert.equal(rows[first].indexOf(t.arrow), margin);
+    assert.equal(width(rows[first]), w - margin);
+    assert.equal(rows[first + 1].trim(), '');
+    assert.ok(rows[first + 2].includes('mainnet'));
+  }
+  for (const [w, h] of [[11, 1], [16, 5], [19, 47], [245, 6]]) {
+    for (const rows of [frame(app, t, w, h), portalFrame({ mode: 'setup' }, t, w, h),
+      portalSelectFrame({}, t, w, h), portalWaitFrame({}, t, w, h), portalInputFrame({}, t, w, h)]) {
+      assert.equal(rows.length, h);
+      assert.match(rows[0], /resize|min/);
+      assert.ok(rows.every(line => width(line) <= w));
+      assert.ok(rows.slice(2).every(line => !line));
+    }
+  }
+});
+
+test('roomy reviews group the parties, amounts and agent without hiding a field or adding pages', async () => {
+  const { prose } = await import('../lib/screen-layout.mjs');
+  const app = demoWorkspace('test');
+  const t = theme(modes[0], true, true);
+  const fields = reviewFields(app.approvals[0]);
+  app.dialog = { type: 'confirm', review: true, title: 'review transaction', index: 0, fields,
+    options: [{ label: 'cancel' }, { label: 'reject' }, { label: 'sign and send' }] };
+  const rows = frame(app, t, 79, 24).map(l => plain(l).trim());
+  for (const key of ['from', 'amount', 'agent']) {
+    const at = rows.findIndex(row => row.startsWith(key + ' '));
+    assert.ok(at > 0);
+    assert.equal(rows[at - 1], '');
+  }
+  for (const [, value] of fields) assert.ok(rows.join(' ').includes(value));
+  assert.equal(app.dialog.maxScroll, 0);
+  assert.ok(rows.some(l => l.includes('sign and send')));
+  const address = 'x'.repeat(110);
+  assert.deepEqual(prose(address, 199), [address]);
+  const words = 'a clear paragraph with short words '.repeat(12).trim();
+  const lines = prose(words, 199);
+  assert.ok(lines.length > 1 && lines.every(l => width(l) <= 88));
+  assert.equal(lines.join(' '), words);
+});
+
+test('short welcome and portrait confirmation spend spare rows on separated choices', () => {
+  const app = demoWorkspace('test');
+  for (const env of [modes[0], { NO_COLOR: '1', OCTRA_ASCII: '1' }]) {
+    const t = theme(env, true, true);
+    const welcome = portalFrame({ mode: 'setup', choice: 0 }, t, 39, 12).map(plain);
+    const first = welcome.findIndex(line => line.includes('create or resume'));
+    assert.ok(first > 0);
+    assert.equal(welcome[first + 1].trim(), '');
+    assert.match(welcome[first + 2], /restore or join/);
+    assert.equal(welcome[first + 3].trim(), '');
+    assert.match(welcome[first + 4], /explore offline/);
+    const fields = reviewFields(app.approvals[0]);
+    const options = [{ label: 'cancel' }, { label: 'reject', value: 'reject' }, { label: 'sign and send' }];
+    let top;
+    for (const index of [0, 1, 2]) {
+      app.dialog = { type: 'confirm', title: 'review transaction', fields, options, index, review: true };
+      const rows = frame(app, t, 39, 42).map(plain);
+      const at = rows.findIndex(line => /^(?:▸ )?\[?cancel\]?$/.test(line.trim()));
+      assert.ok(at > 0);
+      top ??= at;
+      assert.equal(at, top);
+      assert.equal(rows[at + 1].trim(), '');
+      assert.match(rows[at + 2], /reject/);
+      assert.equal(rows[at + 3].trim(), '');
+      assert.match(rows[at + 4], /sign and send/);
+      const focused = rows[at + index * 2];
+      if (t.depth) assert.equal(focused.indexOf(t.arrow), 2);
+      else assert.equal(focused.trim(), '[' + options[index].label + ']');
+      assert.equal(width(rows[at + index * 2]), 37);
+      assert.equal(app.dialog.maxScroll, 0);
+      for (const name of ['from', 'to', 'details', 'reason']) {
+        const labelAt = rows.findIndex(row => row.trim() === name);
+        assert.ok(labelAt > 0, name);
+        assert.equal(rows[labelAt - 1].trim(), '', name);
+      }
+      assert.match(rows.at(-2), /tab/);
+      const compact = frame(app, t, 39, 12).map(plain);
+      const pos = compact.findIndex(line => /^(?:▸ )?\[?cancel\]?$/.test(line.trim()));
+      assert.ok(pos > 0);
+      assert.match(compact[pos + 1], /reject/);
+      assert.match(compact[pos + 2], /sign and send/);
+      assert.ok(app.dialog.maxScroll > 0);
+    }
   }
 });

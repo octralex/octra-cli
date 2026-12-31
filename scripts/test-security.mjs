@@ -1763,12 +1763,22 @@ test('v0.7.0 PQ hardening: scrypt V2/PW1 with legacy PBKDF2 compat, symmetric-on
   const b1 = generateEpochBundle();
   const b2 = generateEpochBundle(b1.slotKey);
   for (const ep of [1, 10000]) {
-    const m1490 = encryptJsonE2E3(b1.encKey, ep, { m: 'a'.repeat(1480) }, recordAad(circleId, ep, 'meta'));
-    assert.ok(m1490.length <= 2048, `ep ${ep} meta ${m1490.length} > 2048`);
-    const n6095 = encryptJsonE2E3(b1.encKey, ep, { n: 'b'.repeat(6085) }, recordAad(circleId, ep, 'handoff_note', '1'));
-    assert.ok(n6095.length <= 8192, `ep ${ep} note ${n6095.length} > 8192`);
-    const h12230 = encryptJsonE2E3(b1.encKey, ep, { h: 'c'.repeat(12220) }, recordAad(circleId, ep, 'handoff'));
-    assert.ok(h12230.length <= 16384, `ep ${ep} handoff ${h12230.length} > 16384`);
+    const m1485 = encryptJsonE2E3(b1.encKey, ep, { m: 'a'.repeat(1475) }, recordAad(circleId, ep, 'meta'));
+    const m1492 = encryptJsonE2E3(b1.encKey, ep, { m: 'a'.repeat(1482) }, recordAad(circleId, ep, 'meta'));
+    assert.ok(m1485.length <= 2048, `ep ${ep} meta ${m1485.length} > 2048`);
+    assert.equal(m1485.length, m1492.length, `ep ${ep} near-cap 2K band leaked exact length`);
+    const n6090 = encryptJsonE2E3(b1.encKey, ep, { n: 'b'.repeat(6080) }, recordAad(circleId, ep, 'handoff_note', '1'));
+    const n6098 = encryptJsonE2E3(b1.encKey, ep, { n: 'b'.repeat(6088) }, recordAad(circleId, ep, 'handoff_note', '1'));
+    assert.ok(n6090.length <= 8192, `ep ${ep} note ${n6090.length} > 8192`);
+    assert.equal(n6090.length, n6098.length, `ep ${ep} near-cap 8K band leaked exact length`);
+    const h12225 = encryptJsonE2E3(b1.encKey, ep, { h: 'c'.repeat(12215) }, recordAad(circleId, ep, 'handoff'));
+    const h12238 = encryptJsonE2E3(b1.encKey, ep, { h: 'c'.repeat(12228) }, recordAad(circleId, ep, 'handoff'));
+    assert.ok(h12225.length <= 16384, `ep ${ep} handoff ${h12225.length} > 16384`);
+    assert.equal(h12225.length, h12238.length, `ep ${ep} near-cap 16K band leaked exact length`);
+    const c18050 = encryptJsonE2E3(b1.encKey, ep, { c: 'd'.repeat(18040) }, recordAad(circleId, ep, 'ctx', 'big'));
+    const c18200 = encryptJsonE2E3(b1.encKey, ep, { c: 'd'.repeat(18190) }, recordAad(circleId, ep, 'ctx', 'big'));
+    assert.ok(c18050.length <= 24576, `ep ${ep} ctx ${c18050.length} > 24576`);
+    assert.equal(c18050.length, c18200.length, `ep ${ep} near-cap 24K band leaked exact length`);
   }
   const pwLegacy = wrapEpochWithPassword(b1.raw, pw, circleId, salt, 1, null, { kdf: 'pbkdf2' });
   const pwScrypt = wrapEpochWithPassword(b2.raw, pw, circleId, salt, 2);
@@ -1838,11 +1848,29 @@ test('v0.7.0 PQ hardening: scrypt V2/PW1 with legacy PBKDF2 compat, symmetric-on
     try {
       const rot2 = await soloClient.rotateKeyEpoch({ password: pw });
       assert.equal(rot2.key_epoch, 3);
-      await sessionCall('sync_keys', { owner_token: 'tok-070', password: pw }, sockPath);
+      await assert.rejects(
+        () => sessionCall('sync_keys', { owner_token: 'tok-070', password: pw }, sockPath),
+        /does not accept workspace passwords/
+      );
+      await assert.rejects(
+        () => sessionCall('sync_keys', { owner_token: 'tok-070', epoch: 3, enc_key_b64: Buffer.alloc(32, 9).toString('base64') }, sockPath),
+        /does not match onchain workspace metadata/
+      );
+      const ep3Key = soloClient.keysByEpoch.get(3);
+      await sessionCall('sync_keys', { owner_token: 'tok-070', epoch: 3, enc_key_b64: Buffer.from(ep3Key).toString('base64') }, sockPath);
       assert.equal(daemonClient.keyEpoch, 3);
       assert.equal(daemonClient.password, null);
       const putRes = await sessionCall('ctx_put', { slot: 'notes/ep3', body: 'ok on epoch 3', callerScope: 'cloud' }, sockPath);
       assert.equal(putRes.ok, true);
+
+      const brokenMetaClient = AgentCloudClient.fromSessionState(soloClient.exportSessionState());
+      brokenMetaClient.rpc = soloClient.rpc;
+      brokenMetaClient.signer = soloClient.signer;
+      brokenMetaClient.keysByEpoch.set(3, Buffer.alloc(32, 7));
+      await assert.rejects(
+        () => brokenMetaClient.rotateKeyEpoch({ password: pw }),
+        /cannot re-encrypt workspace metadata/
+      );
     } finally {
       await srv.close();
     }
@@ -1953,4 +1981,338 @@ test('v0.7.0 gate: --local-vault rollover, 20-epoch overflow parent_owner_wrap a
   }
   const capClient = makeOfflineClient(capVm, capId, owner, capB, pw1, owner.address);
   await assert.rejects(() => capClient.rotateKeyEpoch({ password: pw1 }), /128-epoch/);
+});
+
+test('onboarding bridge ABI, Ethereum chain/cap/gas/tamper guards, and pre-circle agent isolation fail closed', async (t) => {
+  const {
+    BRIDGE_SELECTORS,
+    assertSafeOnboardingQuestion,
+    buildPreCirclePrompt,
+    decodeBurnToOctra,
+    encodeBurnToOctra,
+    parseEvmPrivateKeyForOnboarding,
+    prepareWoctBridgeTx,
+    runPreCircleAgentHelp,
+    signAndBroadcastWoctBridge
+  } = await import('../lib/onboarding.mjs');
+  const { keccak256 } = await import('../lib/chains.mjs');
+  const { OCTRA_BRIDGE_CONTRACTS } = await import('../lib/octra-docs.mjs');
+
+  assert.equal(BRIDGE_SELECTORS.burnToOctra, '0xe3e3aed0');
+  const recipient = generateWallet().address;
+  const calldata = encodeBurnToOctra(recipient, 5000000n);
+  const decoded = decodeBurnToOctra(calldata);
+  assert.equal(decoded.octraRecipient, recipient);
+  assert.equal(decoded.amountRaw, '5000000');
+  assert.equal(decoded.amountWoct, '5');
+
+  assert.throws(() => encodeBurnToOctra('not-octra', 5000000n), /recipient/);
+  assert.throws(() => encodeBurnToOctra(recipient, 0n), /positive/);
+  assert.throws(() => decodeBurnToOctra('0xdeadbeef' + calldata.slice(10)), /burnToOctra/);
+  assert.throws(() => decodeBurnToOctra(calldata.slice(0, -2) + 'ff'), /padding/);
+  assert.throws(() => decodeBurnToOctra(calldata + '00'.repeat(32)), /malformed/);
+
+  const privHex = '0x' + '22'.repeat(32);
+  const { priv32, address: evmAddr } = parseEvmPrivateKeyForOnboarding(privHex);
+  t.after(() => priv32.fill(0));
+  assert.match(evmAddr, /^0x[0-9a-fA-F]{40}$/);
+
+  const rpcUrl = 'https://eth-mock.invalid/rpc';
+  const u256 = n => '0x' + BigInt(n).toString(16).padStart(64, '0');
+  const state = {
+    chainId: '0x1',
+    paused: 0n,
+    capPerTx: 3000000000000n,
+    capDaily: 10000000000000n,
+    burnedToday: 1000000n,
+    woctBal: 10000000n,
+    ethBal: 100000000000000000n,
+    gasPrice: 10000000000n,
+    estGas: 90000n,
+    failGasEstimate: false,
+    failSend: false,
+    spoofHash: '',
+    emptyHash: false,
+    broadcastCount: 0
+  };
+  const origFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = origFetch; });
+  globalThis.fetch = async (url, init) => {
+    assert.equal(url, rpcUrl);
+    const req = JSON.parse(init.body);
+    let result = '0x0';
+    if (req.method === 'eth_chainId') result = state.chainId;
+    else if (req.method === 'eth_getBalance') result = '0x' + state.ethBal.toString(16);
+    else if (req.method === 'eth_getTransactionCount') result = '0x3';
+    else if (req.method === 'eth_gasPrice') result = '0x' + state.gasPrice.toString(16);
+    else if (req.method === 'eth_maxPriorityFeePerGas') result = '0x3b9aca00';
+    else if (req.method === 'eth_estimateGas') {
+      if (state.failGasEstimate) {
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, error: { code: -32000, message: 'execution reverted' } }), {
+          status: 200, headers: { 'content-type': 'application/json' }
+        });
+      }
+      result = '0x' + state.estGas.toString(16);
+    } else if (req.method === 'eth_sendRawTransaction') {
+      state.broadcastCount++;
+      if (state.failSend) throw new Error('rpc timeout after submit');
+      if (state.emptyHash) result = null;
+      else {
+        const rawHex = String(req.params[0] || '');
+        result = state.spoofHash || ('0x' + keccak256(Buffer.from(rawHex.replace(/^0x/i, ''), 'hex')).toString('hex'));
+      }
+    } else if (req.method === 'eth_call') {
+      const data = String(req.params[0]?.data || '').toLowerCase();
+      if (data === BRIDGE_SELECTORS.paused) result = u256(state.paused);
+      else if (data === BRIDGE_SELECTORS.burnCapPerTx) result = u256(state.capPerTx);
+      else if (data === BRIDGE_SELECTORS.burnCapDaily) result = u256(state.capDaily);
+      else if (data === BRIDGE_SELECTORS.burnedToday) result = u256(state.burnedToday);
+      else if (data.startsWith('0x70a08231')) result = u256(state.woctBal);
+      else if (data.startsWith('0x313ce567')) result = u256(6n);
+      else if (data.startsWith('0x95d89b41')) result = '0x' + u256(32n).slice(2) + u256(4n).slice(2) + Buffer.from('wOCT').toString('hex').padEnd(64, '0');
+      else if (data.startsWith(BRIDGE_SELECTORS.burnToOctra)) result = u256(1n);
+    }
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: req.id, result }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    });
+  };
+
+  state.chainId = '0xaa36a7';
+  await assert.rejects(() => prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl }), /chain 1/);
+  state.chainId = '0x1';
+
+  state.paused = 1n;
+  await assert.rejects(() => prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl }), /paused/);
+  state.paused = 0n;
+
+  state.capPerTx = 2000000n;
+  await assert.rejects(() => prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl }), /per-transaction/);
+  state.capPerTx = 3000000000000n;
+
+  state.woctBal = 1000000n;
+  await assert.rejects(() => prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl }), /insufficient wOCT/);
+  state.woctBal = 10000000n;
+
+  state.failGasEstimate = true;
+  await assert.rejects(() => prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl }), /gas estimation failed/);
+  state.failGasEstimate = false;
+
+  state.gasPrice = 5000000000000n;
+  state.ethBal = 5000000000000000000n;
+  await assert.rejects(() => prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl }), /0\.5 ETH/);
+  state.gasPrice = 10000000000n;
+  state.ethBal = 100000000000000000n;
+
+  const prop = await prepareWoctBridgeTx({ evmAddress: evmAddr, octraRecipient: recipient, amountWoct: '5', rpcUrl });
+  assert.equal(prop.ok, true);
+  assert.equal(prop.woct_raw, '5000000');
+  assert.equal(prop.prepared.to, OCTRA_BRIDGE_CONTRACTS.ethereum_bridge_address);
+  assert.equal(prop.prepared.simulation_ok, true);
+  assert.equal(prop.prepared.gas_estimated, true);
+
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: { ...prop.prepared, simulation_ok: false }, expectedRecipient: recipient, expectedWoctRaw: '5000000' }),
+    /simulation did not pass/
+  );
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: { ...prop.prepared, gas_estimated: undefined }, expectedRecipient: recipient, expectedWoctRaw: '5000000' }),
+    /gas estimation did not succeed/
+  );
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: prop.prepared, expectedRecipient: '', expectedWoctRaw: '5000000' }),
+    /expected octra recipient is required/
+  );
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: prop.prepared, expectedRecipient: recipient, expectedWoctRaw: '' }),
+    /expected wOCT raw amount is required/
+  );
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: { ...prop.prepared, to: '0x' + '99'.repeat(20) }, expectedRecipient: recipient, expectedWoctRaw: '5000000' }),
+    /contract address mismatch/
+  );
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: { ...prop.prepared, amount_raw: '1' }, expectedRecipient: recipient, expectedWoctRaw: '5000000' }),
+    /0 ETH value/
+  );
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: prop.prepared, expectedRecipient: generateWallet().address, expectedWoctRaw: '5000000' }),
+    /recipient mismatch/
+  );
+  assert.equal(state.broadcastCount, 0);
+
+  let signedHashSeen = '';
+  state.failSend = true;
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({
+      priv32,
+      prepared: prop.prepared,
+      expectedRecipient: recipient,
+      expectedWoctRaw: '5000000',
+      onSigned: info => { signedHashSeen = info.tx_hash; }
+    }),
+    err => /rpc timeout/.test(err.message) && err.tx_hash === signedHashSeen && /^0x[0-9a-f]{64}$/.test(signedHashSeen)
+  );
+  state.failSend = false;
+
+  state.spoofHash = '0x' + 'de'.repeat(32);
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: prop.prepared, expectedRecipient: recipient, expectedWoctRaw: '5000000' }),
+    /mismatched ethereum transaction hash/
+  );
+  state.spoofHash = '';
+
+  state.emptyHash = true;
+  await assert.rejects(
+    () => signAndBroadcastWoctBridge({ priv32, prepared: prop.prepared, expectedRecipient: recipient, expectedWoctRaw: '5000000' }),
+    err => /empty or invalid ethereum transaction hash/.test(err.message) && err.tx_hash === signedHashSeen
+  );
+  state.emptyHash = false;
+
+  const sent = await signAndBroadcastWoctBridge({ priv32, prepared: prop.prepared, expectedRecipient: recipient, expectedWoctRaw: '5000000' });
+  assert.equal(sent.ok, true);
+  assert.equal(sent.tx_hash, signedHashSeen);
+
+  assert.throws(() => buildPreCirclePrompt({ question: privHex }), /private key/);
+  assert.throws(() => assertSafeOnboardingQuestion('my key is ' + privHex + ' please help'), /private key/);
+  assert.throws(() => assertSafeOnboardingQuestion('keypair ' + 'ab'.repeat(64)), /private key/);
+  assert.throws(() => assertSafeOnboardingQuestion('vault V2:' + 'A'.repeat(40)), /vault blob/);
+  assert.throws(() => assertSafeOnboardingQuestion('key ' + Buffer.alloc(32, 7).toString('base64')), /key, vault blob/);
+  assert.throws(() => assertSafeOnboardingQuestion('KEY=' + Buffer.alloc(32, 9).toString('base64')), /key, vault blob/);
+  assert.throws(() => assertSafeOnboardingQuestion('seed ' + Buffer.alloc(64, 5).toString('base64')), /key, vault blob/);
+  assert.throws(() => assertSafeOnboardingQuestion('abandon ability able about above absent absorb abstract absurd abuse access accident'), /seed phrase/);
+  assert.throws(() => assertSafeOnboardingQuestion('Abandon Ability Able About Above Absent Absorb Abstract Absurd Abuse Access Accident.'), /seed phrase/);
+  assert.throws(() => assertSafeOnboardingQuestion('1. abandon 2. ability 3. able 4. about 5. above 6. absent 7. absorb 8. abstract 9. absurd 10. abuse 11. access 12. bridge'), /seed phrase/);
+  assert.throws(() => assertSafeOnboardingQuestion('my seed phrase is abandon ability able about above absent absorb abstract absurd abuse access accident'), /seed phrase/);
+  assert.throws(() => assertSafeOnboardingQuestion('abandon ability able about above absent absorb abstract absurd abuse access accident?'), /seed phrase/);
+  assert.throws(() => assertSafeOnboardingQuestion('please check abandon ability able about above absent absorb abstract absurd abuse access accident'), /seed phrase/);
+  assert.throws(() => assertSafeOnboardingQuestion('my wallet: "abandon ability able much will setup swap abstract absurd abuse access accident"'), /seed phrase/);
+  assert.equal(
+    assertSafeOnboardingQuestion('are there any extra fees after sending funds between these two chains'),
+    'are there any extra fees after sending funds between these two chains'
+  );
+  assert.equal(assertSafeOnboardingQuestion('how do i buy wOCT and bridge to OCT on mainnet?'), 'how do i buy wOCT and bridge to OCT on mainnet?');
+
+  let spawnCapture = null;
+  const prevPw = process.env.OCTRA_PASSWORD;
+  const prevEthKey = process.env.ETHERSCAN_API_KEY;
+  process.env.OCTRA_PASSWORD = 'super-secret-password';
+  process.env.ETHERSCAN_API_KEY = 'secret-etherscan-key';
+  t.after(() => {
+    if (prevPw === undefined) delete process.env.OCTRA_PASSWORD; else process.env.OCTRA_PASSWORD = prevPw;
+    if (prevEthKey === undefined) delete process.env.ETHERSCAN_API_KEY; else process.env.ETHERSCAN_API_KEY = prevEthKey;
+  });
+  const helpRes = await runPreCircleAgentHelp({
+    agentId: 'claude',
+    networkId: 'mainnet',
+    octraAddress: recipient,
+    question: 'how do i bridge wOCT?',
+    spawnFn: async (bin, argv, opts) => {
+      spawnCapture = { bin, argv, cwd: opts.cwd, envKeys: Object.keys(opts.env), existsDuring: fs.existsSync(opts.cwd) };
+      return { code: 0, signal: null, stdout: JSON.stringify({ result: '1. open bridge.octra.org' }), stderr: '' };
+    }
+  });
+  assert.equal(helpRes.ok, true);
+  assert.equal(helpRes.text, '1. open bridge.octra.org');
+  assert.equal(spawnCapture.bin, 'claude');
+  assert.ok(spawnCapture.argv.includes('--tools'));
+  assert.equal(spawnCapture.argv[spawnCapture.argv.indexOf('--tools') + 1], '');
+  assert.ok(spawnCapture.argv.includes('--strict-mcp-config'));
+  assert.ok(spawnCapture.argv.includes('--disable-slash-commands'));
+  assert.equal(spawnCapture.existsDuring, true);
+  assert.equal(fs.existsSync(spawnCapture.cwd), false);
+  assert.equal(spawnCapture.envKeys.some(k => /^OCTRA_|^ETHERSCAN_API_KEY$/i.test(k)), false);
+
+  const killedRes = await runPreCircleAgentHelp({
+    agentId: 'claude',
+    question: 'how do i fund?',
+    spawnFn: async () => ({ code: null, signal: 'SIGKILL', stdout: '', stderr: '' })
+  });
+  assert.equal(killedRes.ok, false);
+  assert.match(killedRes.error, /SIGKILL/);
+
+  const errJsonRes = await runPreCircleAgentHelp({
+    agentId: 'claude',
+    question: 'how do i fund?',
+    spawnFn: async () => ({ code: 1, signal: null, stdout: JSON.stringify({ is_error: true, result: 'Invalid API key' }), stderr: '' })
+  });
+  assert.equal(errJsonRes.ok, false);
+  assert.match(errJsonRes.error, /Invalid API key/);
+
+  const partialNonzeroRes = await runPreCircleAgentHelp({
+    agentId: 'codex',
+    question: 'how do i fund?',
+    spawnFn: async () => ({ code: 1, signal: null, stdout: 'partial output', stderr: '' })
+  });
+  assert.equal(partialNonzeroRes.ok, false);
+
+  const bInline = generateEpochBundle();
+  const inlinePlain = JSON.stringify({ body: 'a'.repeat(17000) });
+  const inlineCt = encryptJsonE2E3(bInline.encKey, 1, JSON.parse(inlinePlain), recordAad(recipient, 1, 'ctx'));
+  assert.ok(inlineCt.length <= 24000, `17000-byte JSON should stay within MAX_INLINE_CIPHERTEXT (24000), got ${inlineCt.length}`);
+  const largeCt = encryptJsonE2E3(bInline.encKey, 1, { body: 'b'.repeat(18100) }, recordAad(recipient, 1, 'ctx'));
+  assert.ok(largeCt.length <= 24576, `18100-byte JSON must fit 24576 WASM cap, got ${largeCt.length}`);
+
+  const { externalTerminal, holdScreen } = await import('../lib/terminal.mjs');
+  const writes = [];
+  const fakeOut = { write(s) { writes.push(String(s)); }, isTTY: true };
+  const fakeIn = { isRaw: false, setRawMode() {}, pause() {}, resume() {} };
+  const release = holdScreen({ stdin: fakeIn, stdout: fakeOut });
+  try {
+    const sigCleanup = Symbol.for('octra.signalCleanup');
+    assert.ok(process.listeners('SIGTERM').some(fn => fn[sigCleanup]));
+  } finally {
+    release();
+  }
+  const origStdout = process.stdout;
+  const origStdin = process.stdin;
+  const extWrites = [];
+  const mockOut = { write(s) { extWrites.push(String(s)); }, isTTY: true };
+  const mockIn = { isRaw: false, setRawMode() {}, pause() {}, resume() {} };
+  Object.defineProperty(process, 'stdout', { value: mockOut, configurable: true });
+  Object.defineProperty(process, 'stdin', { value: mockIn, configurable: true });
+  const rel2 = holdScreen({ stdin: mockIn, stdout: mockOut });
+  try {
+    extWrites.length = 0;
+    await externalTerminal(async () => {
+      assert.ok(extWrites.join('').includes('\x1b[?1049l'), 'externalTerminal must leave alt screen before child runs');
+      extWrites.length = 0;
+    });
+    assert.ok(extWrites.join('').includes('\x1b[?1049h'), 'externalTerminal must re-enter alt screen after child exits');
+  } finally {
+    rel2();
+    Object.defineProperty(process, 'stdout', { value: origStdout, configurable: true });
+    Object.defineProperty(process, 'stdin', { value: origStdin, configurable: true });
+  }
+
+  const privWallet = generateWallet();
+  const privClient = AgentCloudClient.fromSessionState({
+    rpcUrl: 'https://offline.invalid',
+    network: 'mainnet',
+    circleId: privWallet.address,
+    ownerAddress: privWallet.address,
+    wallet: privWallet,
+    keyEpoch: 1,
+    keysByEpoch: { 1: bInline.encKey.toString('base64') },
+    slotKey: bInline.slotKey.toString('base64'),
+    privacyError: 'circle info timeout'
+  });
+  assert.equal(privClient.exportSessionState().privacyError, 'circle info timeout');
+  t.mock.method(privClient.rpc, 'viewJson', async () => ({
+    initialized: true,
+    owner: privWallet.address,
+    version: 'octracloud-wasm/1.3',
+    key_epoch: 1,
+    salt: 'abcd',
+    enc_meta: ''
+  }));
+  t.mock.method(privClient.signer, 'balance', async () => ({ balance: '1.0' }));
+  t.mock.method(privClient, 'getEncryptedBalance', async () => ({ status: 'unavailable' }));
+  const st = await privClient.getStatus();
+  assert.equal(st.privacy_error, 'circle info timeout');
+  t.mock.method(privClient, 'listAllMembers', async () => ({ total: 1, members: [{ addr: privWallet.address, allowed: true, enc_pubkey: '' }] }));
+  await assert.rejects(
+    () => privClient.rotateKeyEpoch({ password: 'strong-password-1234' }),
+    /missing encrypted workspace metadata/
+  );
 });

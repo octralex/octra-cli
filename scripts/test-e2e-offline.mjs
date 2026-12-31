@@ -23,6 +23,7 @@ import {
   resourceComputeVoteId,
   runResourceCompute
 } from '../lib/compute.mjs';
+import { keccak256 } from '../lib/chains.mjs';
 import { encryptE2E3, generateEpochBundle, generatePassphrase, generateWallet, pkcs8FromRawEd25519, recordAad, sha256Hex, verifyEd25519 } from '../lib/crypto.mjs';
 import { resolveNetwork } from '../lib/networks.mjs';
 import { Rpc, Signer, checkSigningNetwork, checkFee } from '../lib/rpc.mjs';
@@ -225,7 +226,7 @@ test('an owner session requires explicit authorization even without a supplied t
   t.after(() => server.close());
   const ping = await pingSession(socket);
   assert.equal(ping.owner_token_required, true);
-  assert.equal(ping.session_protocol, 2);
+  assert.equal(ping.session_protocol, 3);
   assert.ok(server.ownerToken);
   assert.ok(!JSON.stringify([ping, server]).includes(server.ownerToken));
   for (const op of ['secret_get', 'member_add', 'wallet_create', 'wallet_import', 'wallet_approve',
@@ -391,7 +392,11 @@ test('custom RPC preserves explicit mainnet label and wizard confirms deploy saf
 
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octracloud-wiz-'));
   const prevHome = process.env.OCTRA_HOME;
+  const prevPath = process.env.PATH;
+  const emptyBin = path.join(tmpHome, 'no-agents');
+  fs.mkdirSync(emptyBin, { recursive: true });
   process.env.OCTRA_HOME = tmpHome;
+  process.env.PATH = emptyBin;
   try {
     const cfgPath = path.join(tmpHome, 'config.json');
     const answers = ['1', '1', '', '', '1', '1', '1', '2', '2', '1', '2', '3'];
@@ -429,6 +434,8 @@ test('custom RPC preserves explicit mainnet label and wizard confirms deploy saf
   } finally {
     if (prevHome === undefined) delete process.env.OCTRA_HOME;
     else process.env.OCTRA_HOME = prevHome;
+    if (prevPath === undefined) delete process.env.PATH;
+    else process.env.PATH = prevPath;
     fs.rmSync(tmpHome, { recursive: true, force: true });
     assert.ok(typeof loadLocalConfig === 'function');
   }
@@ -938,8 +945,10 @@ test('EVM and Solana wallets enforce create-only CAS, support import, read calls
       if (m === 'eth_call') return { ok: true, json: async () => ({ result: '0x0000000000000000000000000000000000000000000000000000000005f5e100' }) };
       if (m === 'eth_estimateGas') return { ok: true, json: async () => ({ result: '0x5208' }) };
       if (m === 'eth_sendRawTransaction') {
-        broadcasts.push({ chain: 'base', raw: body.params[0] });
-        return { ok: true, json: async () => ({ result: '0x' + 'ab'.repeat(32) }) };
+        const rawHex = String(body.params[0] || '');
+        const hash = '0x' + keccak256(Buffer.from(rawHex.replace(/^0x/i, ''), 'hex')).toString('hex');
+        broadcasts.push({ chain: 'base', raw: rawHex, hash });
+        return { ok: true, json: async () => ({ result: hash }) };
       }
     }
     if (String(url).includes('sol.offline.invalid')) {
@@ -1008,7 +1017,7 @@ test('EVM and Solana wallets enforce create-only CAS, support import, read calls
 
     const ex1 = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 1 }, sockPath);
     assert.equal(ex1.proposal.status, 'executed');
-    assert.equal(ex1.proposal.result.tx_hash, '0x' + 'ab'.repeat(32));
+    assert.equal(ex1.proposal.result.tx_hash, broadcasts[0].hash);
     assert.ok(broadcasts[0].raw.startsWith('0x02'));
 
     const ex2 = await sessionCall('wallet_approve', { owner_token: srv.ownerToken, id: 2 }, sockPath);

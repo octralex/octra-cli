@@ -19,9 +19,26 @@ octra
 
 You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.mjs` in place of `octra` to run that revision.
 
-Create or resume a workspace, restore from a recovery file or Circle ID + password, or select **3** and press **Enter** to explore offline. Devnet uses test OCT (`Scoped Circle · encrypted contents` by default). Mainnet uses real OCT (`Public Circle · encrypted contents` by default, because mainnet Circle code must be public while notes, decisions, handoffs, secrets, and vault keys stay encrypted client-side). Setup walks through arrow-selectable steps, checks existing pending wallets and receipts before creating new keys, warns that your handle is public onchain, separates funding confirmation from explicit deployment consent, saves a versioned recovery file (`.octra.json`) separately from your password with a read-only restore check, and makes the 3 starter notes optional. Octra cannot reset your password.
+Choose **Create or resume workspace**, **Restore or join a Circle**, or **Explore offline**. Use ↑ and ↓ to move, then Enter to choose. The footer shows where Esc takes you. You can select text directly during setup.
 
-Connect installed agents during setup or later under **3 agents**. Agents start in **Circle-only mode** by default (no local files or shell access). Unsupported adapters are blocked before dispatch until you switch to an enforced Circle-only agent (`Claude Code` or `@local`) or explicitly allow local tools. Use `/dir` to grant read-only access to one folder for 1 turn by default.
+### First workspace
+
+1. Pick **devnet** for test OCT or **mainnet** for real OCT. Devnet uses scoped Circle code by default. Mainnet uses public Circle code. Notes, handoffs and vault records are encrypted on your device.
+2. Name your workspace and choose your **public handle**. Anyone can read that handle onchain.
+3. Save your password in a password manager. Reveal it only in a private terminal. Clear the clipboard after copying it. Octra cannot reset your password or look up your Circle ID for you.
+4. Create a primary wallet or import a JSON wallet file. Keep only a small operating balance in this wallet. Resume an interrupted setup with the wallet already saved on this device.
+5. Fund the displayed Octra address on the selected network. On mainnet you can also choose the wOCT bridge. The balance watcher takes you to a review when the funds arrive.
+6. Check the network, address, public handle and estimated fee. Pause to leave the setup checkpoint on this device. Select **Confirm and deploy** to proceed. On short screens, Enter shows the remaining review pages before it can confirm.
+
+Verify the saved `.octra.json` recovery file and keep a backup separate from your password. Three optional starter notes cost additional OCT. To open the same workspace elsewhere, choose **Restore or join a Circle** and use the file and password, or enter your Circle ID and credentials manually.
+
+### Funding and agents
+
+The external bridge lets you use your existing wallet. The optional direct bridge asks for an Ethereum key in a masked local prompt. Review the wOCT amount, Octra recipient, Ethereum contract and maximum gas fee before signing. Ethereum submission and OCT arrival are separate events. If the outcome is unknown, check the original wallet activity before attempting another transfer. Saving the Ethereum wallet to your Circle is a separate, paid choice.
+
+Before you ask an agent for setup help, review what it will receive and whether it can use local tools. Keep passwords, private keys and recovery files out of questions. During setup you can connect signed-in agents. Use **3 agents** later to sign in, connect another provider or open its CLI.
+
+Workspace agents default to Circle-only access. Unsupported adapters are blocked until you choose an agent with enforced Circle-only access or explicitly allow local tools. Use `/dir` to grant read-only access to one folder for one turn by default.
 
 ## Shared chat, encrypted sync, Make handoff, and Resume work
 
@@ -114,14 +131,16 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | Tab, Shift+Tab, Left/Right (empty prompt) or 1 to 7 | Move between home, wallets, agents, handoffs, memory, secrets and approvals |
 | Up/Down on the desktop | With an empty prompt, select an agent from the fixed list. Use Alt/Shift+Up/Down while drafting |
 | Up/Down in expanded chat | Recall earlier prompts when history is available. In a suggestion list, choose an entry |
-| Copy text | Hold Option+drag (Shift+drag on Linux) or press Ctrl+T to select text, then Cmd+C. Or run `/copy` (`/copy all`) for the clipboard. Ctrl+C quits Octra |
+| Copy text | Press Ctrl+T to select text, or hold Option while dragging on macOS or Shift on Linux. Use your terminal’s Copy command. `/copy` copies the last reply and `/copy all` copies chat. Ctrl+C quits Octra |
 | Ctrl+O | Expand chat to select several lines without the side panels. Press again to restore the desktop and draft |
 | Ctrl+T | Toggle between mouse scroll/clicks (default) and plain drag-to-select for this session. Set `OCTRA_MOUSE=0` to start in selection mode |
 | Click in mouse mode | Open a tab or item, choose an agent, expand chat via its title or fill an empty prompt. Press Enter to submit |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
+| Tab or Shift+Tab in a confirmation | Move between actions. Cancel is selected first. Use Esc to close the review |
+| Page Up / Page Down | Scroll chat, details and confirmations. Use Fn+↑ or Fn+↓ on a Mac. Resizing a review returns to the beginning |
 | `/` | Browse alphabetical Octra commands (`/balances`, `/claim`, `/clear`, `/cron`, `/decrypt`, `/encrypt`, `/model`, `/send`, `/stealth`). Agents live only in `@` |
 | `/send`, `/receive [wallet]` | Prepare a transfer for review or show the address and network for a deposit |
-| `/encrypt`, `/decrypt`, `/stealth`, `/claim` | Manage Octra encrypted PVAC balance and scan/claim incoming stealth OCT (public + encrypted balances always shown) |
+| `/encrypt`, `/decrypt`, `/stealth`, `/claim` | Manage Octra encrypted PVAC balance and scan/claim incoming stealth OCT (both balances appear in the wallet details) |
 | `/history [wallet]` | Inspect recent activity, transaction IDs and explorer links |
 | `/model` | Choose a provider model or reasoning effort. Octra private onchain models are coming soon |
 | `/model local` | Find a model on this machine or configure an OpenAI-compatible endpoint |
@@ -140,7 +159,6 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |
 | Up/down, Enter | Select an item, `+ add wallet` / `+ add your own (advanced)` / `+ new ...`, and open actions |
 | Option+Left/Right, Option+Backspace | Move or delete by word in any prompt or text field |
-| Page Up / Page Down | Scroll chat, item details and review dialogs. Mouse mode also supports the wheel and trackpad |
 | A | Jump from an agent or wallet to its first pending request for review |
 | N, R | Create an item or refresh the workspace while browsing |
 | Ctrl+J or Alt+Enter | Insert a line in a note, instructions, message or multiline secret. Use the arrows to edit |
@@ -156,7 +174,7 @@ Use `octra help` for the command map, `octra help wallet` for a topic or `octra 
 
 Start Ollama, LM Studio, llama.cpp or MLX, then use `/model local` to find a running model. From a shell, run `octra local detect`, then `octra local set --model <name> --url <endpoint>`. Use `octra local show` to verify the saved endpoint. Set `--max-rounds 0` for chat without tools. The default is 8 rounds. Run `octra run local --handoff 12` to include task 12 and its linked notes. Add `--claim` only if you want to claim that task onchain before the model runs.
 
-`@local` sends prompts and included notes or handoffs to the configured endpoint. For inference on this machine, choose a loopback endpoint backed by an on-device model. A remote endpoint receives the same request context. In **3 Memory**, choose **local-only** for a note intended for you and `@local`. Attaching it to a new handoff selects `@local` and shows the visibility before you save.
+`@local` sends prompts and included notes or handoffs to the configured endpoint. For inference on this machine, choose a loopback endpoint backed by an on-device model. A remote endpoint receives the same request context. In **5 Memory**, choose **local-only** for a note intended for you and `@local`. Attaching it to a new handoff selects `@local` and shows the visibility before you save.
 
 ### Wallets
 
@@ -168,8 +186,9 @@ In line mode, try `receive octra`, `wallet history octra` or `run local --prompt
 
 ### Terminal settings
 
-The full-screen interface uses Octra blue, white text and yellow selections. It uses the nearest available palette on 256-color and ANSI terminals. The Octra ring turns only on the welcome and unlock screens. It disappears when the workspace opens. The header, numbered views and lists adapt to the terminal size. Leaving the interface restores your shell.
+The full-screen interface uses Octra blue, white text and yellow selections. It uses the nearest available palette on 256-color and ANSI terminals. The Octra ring turns only on the welcome and unlock screens. It disappears when the workspace opens. Setup, interactive prompts, help and workspace views fill the current terminal. Lists separate choices with a blank line when the choices and their context fit. Long reviews use pages. Resize at any time. Leaving the interface restores your shell. One-shot command results and piped output stay in the shell.
 
+- Use `octra help` to browse command topics. `octra privacy` and `octra security` open scrollable guides. Press Esc to return or close. `-h` and `--help` open the same guide in a terminal. Add `--no-tui` or redirect output for plain text.
 - Set `OCTRA_THEME=light` for a white background. Use `OCTRA_THEME=terminal` to keep your terminal background or `OCTRA_THEME=dark` to assume a dark terminal background.
 - Set `NO_COLOR=1` for monochrome or `OCTRA_ASCII=1` for plain interface symbols. Workspace text keeps its original characters.
 - Set `OCTRA_REDUCED_MOTION=1` for a stationary ring and static progress indicators.

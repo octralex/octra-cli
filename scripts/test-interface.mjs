@@ -2138,7 +2138,8 @@ test('v0.6.8 in-TUI /upgrade checks WASM version, upgrades in place, and migrate
       assert.equal(sid, 1);
       return {
         sid: 1, rev: 1, name: 'base-wallet', kind: 'wallet', policy: 'owner-only',
-        chain: 'base', address: '0x' + 'ab'.repeat(20), rpc_url: '', has_signer: true,
+        author: ownerWallet.address, last_editor: ownerWallet.address,
+        chain: 'base', address: '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A', rpc_url: '', has_signer: true,
         value: legacyKey, env: null, description: 'legacy base', tags: [], extra: null
       };
     },

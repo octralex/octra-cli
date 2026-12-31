@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFile, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
@@ -1217,8 +1217,9 @@ test('v0.6.8 regression: real local chat feed entries block @local shared writes
   const sockPath = path.join(tmpDir, 'session.sock');
   const sessSrv = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false, ownerToken: 'tok-owner' });
   t.after(() => sessSrv.close());
-  await assert.rejects(() => sessionCall('cron_record_run', { job: { ...job, task: 'tampered' }, status: 'ok' }, sockPath), /changed during this run/);
-  const rec = await sessionCall('cron_record_run', { job, status: 'ok', agent: 'cron' }, sockPath);
+  await assert.rejects(() => sessionCall('cron_record_run', { job, status: 'ok' }, sockPath), /owner approval token required/);
+  await assert.rejects(() => sessionCall('cron_record_run', { job: { ...job, task: 'tampered' }, status: 'ok', owner_token: 'tok-owner' }, sockPath), /changed during this run/);
+  const rec = await sessionCall('cron_record_run', { job, status: 'ok', agent: 'owner', owner_token: 'tok-owner' }, sockPath);
   assert.equal(rec.ok, true);
   assert.equal(rec.status, 'ok');
   const after = JSON.parse((await client.getContext('routines/schedule')).body).routines[0];
@@ -1393,4 +1394,336 @@ test('v0.6.8 security: Rpc.call retries pre-staging code 110 on octra_submit wit
   assert.equal(leakErr.ok, false);
   assert.equal(leakErr.error.includes(trickyPw), false);
   assert.equal(leakErr.error.includes(expectedHex), false);
+});
+
+test('v0.6.9 regression: first @local turn blocks shared writes, legacy migration checks key/address & non-owner provenance, WASM payload validates magic/version, MCP Content-Length recovers after >4 MiB frame, IPv6-translated/Teredo blocked, and 110->102 returns unknown', async (t) => {
+  let seenTools = [];
+  let round = 0;
+  const lmSrv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const payload = JSON.parse(body);
+    round++;
+    if (round === 1) {
+      seenTools = (payload.tools || []).map(x => x.function.name);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'cloud_put_context', arguments: JSON.stringify({ slot: 'shared/leak', body: 'PRIVATE_FIRST_TURN' }) } }]
+          }
+        }]
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' } }] }));
+  });
+  t.after(() => { if (lmSrv.listening) return new Promise(r => lmSrv.close(r)); });
+  await new Promise((res, rej) => { lmSrv.once('error', rej); lmSrv.listen(0, '127.0.0.1', res); });
+  let ranWrite = false;
+  const turn = await runLocalModelTurn({
+    config: { url: `http://127.0.0.1:${lmSrv.address().port}/v1`, model: 'qwen3:8b' },
+    prompt: 'PRIVATE_FIRST_TURN',
+    recentChat: [],
+    promptLocalOnly: true,
+    client: {
+      circleId: generateWallet().address, rpcUrl: 'https://devnet.octrascan.io/rpc', network: 'devnet',
+      async listContexts() { return { contexts: [] }; },
+      async listHandoffs() { return { handoffs: [] }; }
+    },
+    executeToolFn: async () => { ranWrite = true; return { ok: true }; }
+  });
+  assert.equal(seenTools.includes('cloud_put_context'), false);
+  assert.equal(seenTools.includes('cloud_create_handoff'), false);
+  assert.equal(ranWrite, false);
+  assert.equal(turn.tool_calls[0].ok, false);
+
+  const { walletActions } = await import('../lib/actions-wallet.mjs');
+  const ownerW = generateWallet();
+  const otherW = generateWallet();
+  const mismatchApp = {
+    demo: false, network: 'mainnet', status: { meta: { owner: ownerW.address, version: 'octracloud-wasm/1.3' } },
+    wallets: [{ sid: 0, name: 'octra', chain: 'octra-devnet', address: ownerW.address, is_primary: true }],
+    balances: new Map(), tokens: new Map(), txHistory: new Map()
+  };
+  const infoSeen = [];
+  const confirms = [];
+  let savedSecret = null;
+  let recMode = 'mismatch';
+  const wa = walletActions(mismatchApp, {
+    client: {
+      signer: { address: ownerW.address },
+      async recoverLegacySecret() {
+        if (recMode === 'mismatch') {
+          return {
+            sid: 1, rev: 1, name: 'bad-wallet', kind: 'wallet', policy: 'owner-only',
+            author: otherW.address, last_editor: otherW.address,
+            chain: 'base', address: '0x' + 'ab'.repeat(20), rpc_url: 'https://rpc.example.invalid/',
+            has_signer: true, value: '0x' + '11'.repeat(32), env: null
+          };
+        }
+        return {
+          sid: 2, rev: 1, name: 'member-wallet', kind: 'wallet', policy: 'owner-only',
+          author: otherW.address, last_editor: otherW.address,
+          chain: 'base', address: '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A', rpc_url: 'https://rpc.example.invalid/',
+          has_signer: true, value: '0x' + '11'.repeat(32), env: null
+        };
+      },
+      async putSecret(p) { savedSecret = p; return { ok: true, sid: 2, rev: 2 }; }
+    },
+    async pick() { return 'migrate'; },
+    async confirm(title, rows, label, desc) { confirms.push({ title, rows, label, desc }); return true; },
+    async info(title, body, rows) { infoSeen.push({ title, body, rows }); },
+    busy() {}, notify() {}, open() {}, previewOnly() {}, async refresh() {}
+  });
+  await assert.rejects(() => wa.legacyRecordMenu({ sid: 1, rev: 1, name: 'bad-wallet', kind: 'wallet' }), /does not match stored address/);
+  recMode = 'non_owner';
+  await wa.legacyRecordMenu({ sid: 2, rev: 1, name: 'member-wallet', kind: 'wallet' });
+  assert.match(confirms.at(-1).title, /non-owner/);
+  assert.equal(savedSecret.rpcUrl, '');
+  await wa.receive();
+  assert.equal(JSON.stringify(infoSeen.at(-1).rows).includes('bridge.octra.org'), false);
+
+  const { readWasmUpgradePayload } = await import('../lib/rpc.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-069-wasm-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const badWasm = path.join(tmpDir, 'bad.wasm');
+  fs.writeFileSync(badWasm, 'not a wasm file');
+  assert.throws(() => readWasmUpgradePayload(badWasm), /invalid WASM binary/);
+  const goodPayload = readWasmUpgradePayload(WASM_PATH);
+  assert.equal(goodPayload.version, 'octracloud-wasm/1.3');
+  assert.equal(goodPayload.sha256.length, 64);
+
+  for (const bad of ['http://[::ffff:0:a9fe:a9fe]/', 'http://[2001:0:a9fe:a9fe::]/']) {
+    assert.throws(() => assertSafeRpcEndpoint(bad), /blocked/);
+    await assert.rejects(() => assertSafeOutboundRpcUrl(bad.replace('http://', 'https://')), /blocked/i);
+  }
+
+  let subHits = 0;
+  const subSrv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const reqObj = JSON.parse(body);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (reqObj.method === 'octra_runtimeVersion') {
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { chain_id: 'octra-devnet-9871-cluster' } }));
+    } else if (reqObj.method === 'octra_balance') {
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { balance: '10', balance_raw: '10000000', nonce: 1 } }));
+    } else if (reqObj.method === 'octra_submit') {
+      subHits++;
+      if (subHits === 1) {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 110, message: 'service unavailable', data: 'validator relay unavailable' } }));
+      } else {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 102, message: 'nonce too low' } }));
+      }
+    } else {
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
+    }
+  });
+  t.after(() => { if (subSrv.listening) return new Promise(r => subSrv.close(r)); });
+  await new Promise((res, rej) => { subSrv.once('error', rej); subSrv.listen(0, '127.0.0.1', res); });
+  const rpc110 = new Rpc(`http://127.0.0.1:${subSrv.address().port}/rpc`, 'devnet');
+  rpc110._retryDelayMs = 1;
+  const s110 = new Signer(rpc110, ownerW);
+  const res110 = await s110.submit(otherW.address, '1', 1000, 'standard', null, null, 2, true);
+  assert.equal(res110.ok, false);
+  assert.equal(res110.state, 'unknown');
+  assert.match(res110.error.message, /check balance or history/i);
+
+  const bigLen = 4 * 1024 * 1024 + 64;
+  const pingBody = JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'ping' });
+  const lspStream = Buffer.concat([
+    Buffer.from(`Content-Length: ${bigLen}\r\n\r\n`, 'utf8'),
+    Buffer.alloc(bigLen, 0x61),
+    Buffer.from(`Content-Length: ${Buffer.byteLength(pingBody)}\r\n\r\n${pingBody}`, 'utf8')
+  ]);
+  const mcpLsp = spawnSync(process.execPath, [CLI_PATH, 'mcp-server'], { input: lspStream, encoding: 'utf8', timeout: 5000 });
+  assert.equal(mcpLsp.status, 0, `mcp Content-Length crashed: ${mcpLsp.stderr}`);
+  assert.match(mcpLsp.stdout, /-32600/);
+  assert.match(mcpLsp.stdout, /"id":42/);
+});
+
+test('v0.6.9 gate: @local completes shared handoffs, REPL guards first private turn, owner cron saves via daemon, 110->503 is unknown, and MCP 4 MiB split/line framing stays in sync', async (t) => {
+  const { vm, owner, circleId, bundle, password } = await initOfflineCircle();
+  const client = makeOfflineClient(vm, circleId, owner, bundle, password);
+  const h = await client.createHandoff({ title: 'shared task', body: 'complete this', toAgent: 'any' });
+  const job = { id: 'local-check-1', name: 'local-check', schedule: '0 9 * * *', agent: 'local', task: 'check circle', enabled: true, last_run: null, last_status: null };
+  await client.putContext({ slot: 'routines/schedule', body: JSON.stringify({ version: 1, routines: [job] }), tags: ['routines', 'cron'] });
+
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-069-gate-'));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const stateDir = path.join(tmpHome, '.octra');
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  const sockPath = path.join(stateDir, 'session.sock');
+  const sessSrv = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false, ownerToken: 'tok-owner' });
+  t.after(() => sessSrv.close());
+
+  let lmMode = 'handoff';
+  let lmRound = 0;
+  let replTools = [];
+  const lmSrv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const payload = JSON.parse(body);
+    lmRound++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    if (lmMode === 'handoff') {
+      if (lmRound === 1) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant', content: '',
+              tool_calls: [{ id: 'n1', type: 'function', function: { name: 'cloud_add_handoff_note', arguments: JSON.stringify({ hid: h.hid, body: 'checkpoint' }) } }]
+            }
+          }]
+        }));
+        return;
+      }
+      if (lmRound === 2) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant', content: '',
+              tool_calls: [{ id: 'c1', type: 'function', function: { name: 'cloud_complete_handoff', arguments: JSON.stringify({ hid: h.hid, summary: 'finished' }) } }]
+            }
+          }]
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'all done' } }] }));
+      return;
+    }
+    if (lmMode === 'repl') {
+      replTools = (payload.tools || []).map(x => x.function.name);
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'kept local' } }] }));
+      return;
+    }
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'cron ok' } }] }));
+  });
+  t.after(() => { if (lmSrv.listening) return new Promise(r => lmSrv.close(r)); });
+  await new Promise((res, rej) => { lmSrv.once('error', rej); lmSrv.listen(0, '127.0.0.1', res); });
+  const lmUrl = `http://127.0.0.1:${lmSrv.address().port}/v1`;
+  fs.writeFileSync(path.join(stateDir, 'config.json'), JSON.stringify({
+    circle_id: circleId, rpc_url: client.rpcUrl, network: 'devnet',
+    local_model: { url: lmUrl, model: 'qwen3:8b' }
+  }), { mode: 0o600 });
+
+  const baseEnv = { ...process.env, HOME: tmpHome, OCTRA_HOME: stateDir, OCTRA_CIRCLE: circleId, OCTRA_RPC: client.rpcUrl };
+  delete baseEnv.OCTRA_OWNER_TOKEN;
+  delete baseEnv.OCTRA_AGENT;
+  delete baseEnv.OCTRA_CLOUD_AGENT;
+
+  const execFileAsync = promisify(execFile);
+  const runH = await execFileAsync(process.execPath, [CLI_PATH, 'run', 'local', '--handoff', String(h.hid), '--claim', '--json'], { env: baseEnv, timeout: 10000 });
+  const hAfter = await client.getHandoff(h.hid);
+  assert.equal(hAfter.status, 'done', `shared handoff should finish: ${runH.stdout}`);
+
+  lmMode = 'cron';
+  lmRound = 0;
+  const cronOwner = await execFileAsync(process.execPath, [CLI_PATH, 'cron', 'run', job.id, '--json'], {
+    env: { ...baseEnv, OCTRA_OWNER_TOKEN: 'tok-owner' }, timeout: 10000
+  });
+  const cronOwnerOut = JSON.parse(cronOwner.stdout);
+  assert.equal(cronOwnerOut.warning, undefined);
+  const schedAfter = JSON.parse((await client.getContext('routines/schedule')).body).routines[0];
+  assert.equal(schedAfter.last_status, 'ok');
+  assert.ok(schedAfter.last_run);
+
+  fs.writeFileSync(path.join(stateDir, 'cron-state.json'), 'null', { mode: 0o600 });
+  const cronLocal = await execFileAsync(process.execPath, [CLI_PATH, 'cron', 'run', job.id, '--json'], { env: baseEnv, timeout: 10000 });
+  assert.equal(JSON.parse(cronLocal.stdout).ok, true);
+  const localState = JSON.parse(fs.readFileSync(path.join(stateDir, 'cron-state.json'), 'utf8'));
+  assert.equal(localState[`${circleId}:${job.id}`]?.last_status, 'ok');
+
+  lmMode = 'repl';
+  lmRound = 0;
+  const { runClassicRepl } = await import('../lib/repl.mjs');
+  const { PassThrough } = await import('node:stream');
+  const replIn = new PassThrough();
+  const prevHome = process.env.OCTRA_HOME;
+  process.env.OCTRA_HOME = stateDir;
+  const origIn = process.stdin;
+  Object.defineProperty(process, 'stdin', { value: replIn, configurable: true });
+  try {
+    const shellPromise = runClassicRepl({ client, cloudCliPath: CLI_PATH });
+    replIn.write('run local --prompt PRIVATE_REPL_FIRST_TURN\nexit\n');
+    replIn.end();
+    await shellPromise;
+  } finally {
+    Object.defineProperty(process, 'stdin', { value: origIn, configurable: true });
+    if (prevHome === undefined) delete process.env.OCTRA_HOME;
+    else process.env.OCTRA_HOME = prevHome;
+  }
+  assert.equal(replTools.includes('cloud_put_context'), false);
+
+  let h503Hits = 0;
+  const srv503 = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const reqObj = JSON.parse(body);
+    if (reqObj.method === 'octra_runtimeVersion') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { chain_id: 'octra-devnet-9871-cluster' } }));
+    } else if (reqObj.method === 'octra_balance') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { balance: '10', balance_raw: '10000000', nonce: 1 } }));
+    } else if (reqObj.method === 'octra_submit') {
+      h503Hits++;
+      if (h503Hits === 1) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 110, message: 'service unavailable', data: 'validator relay unavailable' } }));
+      } else {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 503, message: 'upstream unavailable' } }));
+      }
+    } else {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }));
+    }
+  });
+  t.after(() => { if (srv503.listening) return new Promise(r => srv503.close(r)); });
+  await new Promise((res, rej) => { srv503.once('error', rej); srv503.listen(0, '127.0.0.1', res); });
+  const rpc503 = new Rpc(`http://127.0.0.1:${srv503.address().port}/rpc`, 'devnet');
+  rpc503._retryDelayMs = 1;
+  const res503 = await new Signer(rpc503, owner).submit(generateWallet().address, '1', 1000, 'standard', null, null, 2, true);
+  assert.equal(res503.ok, false);
+  assert.equal(res503.state, 'unknown');
+  assert.match(res503.error.message, /check balance or history/i);
+
+  const exact4mPrefix = '{"jsonrpc":"2.0","id":70,"method":"ping","params":{"pad":"';
+  const exact4mSuffix = '"}}';
+  const exact4mBody = exact4mPrefix + 'a'.repeat(4 * 1024 * 1024 - Buffer.byteLength(exact4mPrefix) - Buffer.byteLength(exact4mSuffix)) + exact4mSuffix;
+  assert.equal(Buffer.byteLength(exact4mBody), 4 * 1024 * 1024);
+  const exactFrame = Buffer.from(`Content-Length: ${Buffer.byteLength(exact4mBody)}\r\n\r\n${exact4mBody}`, 'utf8');
+  const splitOut = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI_PATH, 'mcp-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', d => { out += d.toString('utf8'); });
+    child.stderr.on('data', d => { err += d.toString('utf8'); });
+    child.on('error', reject);
+    child.on('close', code => resolve({ code, out, err }));
+    child.stdin.write(exactFrame.subarray(0, exactFrame.length - 1));
+    setTimeout(() => {
+      child.stdin.write(exactFrame.subarray(exactFrame.length - 1));
+      child.stdin.end();
+    }, 40);
+  });
+  assert.equal(splitOut.code, 0, splitOut.err);
+  assert.equal(splitOut.out.includes('-32600'), false);
+  assert.match(splitOut.out, /"id":70/);
+
+  const bigLine = JSON.stringify({ jsonrpc: '2.0', id: 70, method: 'ping', params: { pad: 'b'.repeat(4 * 1024 * 1024) } });
+  const okLine = JSON.stringify({ jsonrpc: '2.0', id: 71, method: 'ping' });
+  const lineProc = spawnSync(process.execPath, [CLI_PATH, 'mcp-server'], {
+    input: Buffer.from(`${bigLine}\n${okLine}\n`, 'utf8'),
+    encoding: 'utf8',
+    timeout: 5000
+  });
+  assert.equal(lineProc.status, 0, lineProc.stderr);
+  assert.match(lineProc.stdout, /-32600/);
+  assert.match(lineProc.stdout, /"id":71/);
 });

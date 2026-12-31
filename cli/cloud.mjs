@@ -921,7 +921,7 @@ async function main() {
   const ownerOps = new Set(['lock', 'circle_view', 'circle_info', 'workspace_record', 'ctx_raw',
     'member_list', 'member_add',
     'profile_update', 'sync_keys', 'secret_list', 'secret_get', 'secret_put', 'wallet_create', 'wallet_import',
-    'wallet_add_watch', 'wallet_approve', 'wallet_reject', 'compute_propose', 'withdraw', 'chat_clear', 'stealth_scan', 'encrypted_balance']);
+    'cron_record_run', 'wallet_add_watch', 'wallet_approve', 'wallet_reject', 'compute_propose', 'withdraw', 'chat_clear', 'stealth_scan', 'encrypted_balance']);
   let direct;
   let directPending;
   const unlockDirect = () => (directPending ||= getUnlockedClient(clientOpts));
@@ -1024,7 +1024,7 @@ async function main() {
     const useSession = activeSock && !config.token_secret;
     const client = useSession ? await sessionWorkspace(custom ? 'cloud' : '') : fallback || await getUnlockedClient(opts);
     return runLocalModelTurn({
-      config, client, ...task,
+      config, client, promptLocalOnly: !custom && task.handoffId == null, ...task,
       ...(custom ? { agentId: custom.id, callerScope: 'cloud' } : {}),
       sessionSock: activeSock ? activeSocketPath() : null
     });
@@ -1347,16 +1347,37 @@ async function main() {
   }
 
   if (cmd === 'cron') {
-    const { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, formatCrontabLine, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } = await load('routines');
+    const [{ buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, formatCrontabLine, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines }, { defaultStateDir, writeAtomic }] = await Promise.all([
+      load('routines'), load('rpc')
+    ]);
+    const cronStateFile = path.join(defaultStateDir(), 'cron-state.json');
+    const readLocalCronState = () => {
+      try {
+        const d = JSON.parse(fs.readFileSync(cronStateFile, 'utf8'));
+        return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+      } catch { return {}; }
+    };
+    const saveLocalCronRun = (cid, jobId, status) => {
+      const state = readLocalCronState();
+      state[`${cid}:${jobId}`] = { last_run: new Date().toISOString(), last_status: status };
+      writeAtomic(cronStateFile, JSON.stringify(state, null, 2));
+    };
     const sub = pos[1] || 'ls';
     const client = activeSock ? await sessionWorkspace() : await getUnlockedClient(opts);
     const { routines, rev } = await loadRoutines(client);
+    const localCron = readLocalCronState();
+    const mergedRoutines = routines.map(r => {
+      const loc = localCron[`${client.circleId}:${r.id}`];
+      if (!loc?.last_run) return r;
+      if (!r.last_run || loc.last_run > r.last_run) return { ...r, last_run: loc.last_run, last_status: loc.last_status };
+      return r;
+    });
     if (sub === 'ls' || sub === 'list') {
-      const runnerStatus = checkLocalRunnerStatus(routines);
+      const runnerStatus = checkLocalRunnerStatus(mergedRoutines);
       printOut({
-        count: routines.length,
+        count: mergedRoutines.length,
         runner_status: runnerStatus,
-        routines,
+        routines: mergedRoutines,
         templates: ROUTINE_TEMPLATES.map(t => ({ id: t.id, name: t.name, schedule: t.schedule }))
       }, true);
       return;
@@ -1427,14 +1448,18 @@ async function main() {
       const folderGrant = opts.dir ? normalizeFolderGrant({ path: opts.dir, mode: opts['dir-mode'] || 'read', turns: 1, agent: job.agent }) : null;
       try {
         res = job.agent === 'local' || custom
-          ? await endpointTurn(custom, { prompt }, activeSock ? null : client)
+          ? await endpointTurn(custom, { prompt, promptLocalOnly: false }, activeSock ? null : client)
           : await launchAgent(job.agent, { client: activeSock ? null : client, sessionSock: activeSock ? activeSocketPath() : null,
               prompt, printMode: true, folderGrant, allowUnrestricted: Boolean(opts['allow-local-tools']), cloudCliPath: __file });
       } finally {
         try {
           const runStatus = res && !res.code ? 'ok' : 'error';
           if (activeSock) {
-            await session('cron_record_run', { job, status: runStatus, agent: client.handle || 'owner' });
+            if (ownerToken) {
+              await session('cron_record_run', { job, status: runStatus, agent: client.handle || 'owner' });
+            } else {
+              saveLocalCronRun(client.circleId, job.id, runStatus);
+            }
           } else {
             await recordRoutineResult(client, job, runStatus, client.handle || 'owner');
           }
@@ -2130,8 +2155,30 @@ async function main() {
   }
 
   if (cmd === 'upgrade') {
+    const [{ isOutdatedCircleVersion }, { readWasmUpgradePayload }] = await Promise.all([load('client'), load('rpc')]);
     const client = await getUnlockedClient(opts);
-    const res = await client.upgradeProgram(opts.wasm || DEFAULT_WASM);
+    const status = await client.getStatus();
+    const metaOwner = status?.meta?.owner || '';
+    if (metaOwner && metaOwner !== client.signer.address) {
+      throw new Error('only the circle owner can upgrade the circle program');
+    }
+    const curVersion = String(status?.meta?.version || '').trim();
+    const wasmPath = opts.wasm || DEFAULT_WASM;
+    const wasmPayload = readWasmUpgradePayload(wasmPath);
+    if (!wasmPayload.version) throw new Error(`candidate WASM has no octracloud-wasm version tag (${wasmPath})`);
+    if (!opts.force && curVersion && !isOutdatedCircleVersion(curVersion) && wasmPayload.version === curVersion) {
+      throw new Error(`circle is already running ${curVersion} (pass --force to re-upload)`);
+    }
+    if (!opts.yes) {
+      if (!process.stdin.isTTY) throw new Error('non-interactive upgrade requires --yes');
+      console.error(`  circle: ${client.circleId}  current: ${curVersion || 'unknown'}  target: ${wasmPayload.version}  sha256: ${wasmPayload.sha256.slice(0, 16)}...`);
+      const rl = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        const ans = (await rl.question('  type YES to upgrade circle program or enter to cancel > ')).trim().toUpperCase();
+        if (ans !== 'YES') throw new Error('cancelled');
+      } finally { rl.close(); }
+    }
+    const res = await client.upgradeProgram(wasmPayload);
     printOut(res, true);
     return;
   }

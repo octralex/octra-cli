@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +44,7 @@ import {
   wrapEpochWithPassword
 } from '../lib/crypto.mjs';
 import { syncDocsFromCircle, syncDocsFromHttp } from '../lib/docs-sync.mjs';
-import { fetchGit, gitWorkspace } from '../lib/git-checkout.mjs';
+import { fetchGit, gitWorkspace, preflightPackBuffer } from '../lib/git-checkout.mjs';
 import { executeIntent } from '../lib/intents.mjs';
 import { runLocalModelTurn } from '../lib/local-model.mjs';
 import { executeTool, MCP_TOOLS } from '../lib/mcp.mjs';
@@ -937,8 +938,192 @@ test('v0.6.6 regression: env filter, chat/session read & handoff ctx_slots guard
     await assert.rejects(() => sessionCall('ctx_get', { slot: 'chat/session' }, sockPath), /hidden/i);
     await assert.rejects(() => sessionCall('ctx_put', { slot: 'notes/new', body: 'hi', tags: ['local-only'] }, sockPath), /local-only/i);
     await assert.rejects(() => sessionCall('handoff_create', { title: 't', ctx_slots: ['chat/sync/v1/initial/head'] }, sockPath), /hidden/i);
+    await assert.rejects(() => sessionCall('handoff_create', { title: 't', ctxSlots: [], ctxSlot: 'chat/session' }, sockPath), /hidden/i);
   } finally {
     await srv.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('v0.6.7 regression: non-TTY CLI ctx/handoff/resume/do work with unlocked daemon and OCTRA_PASSWORD resume shares unlock', async (t) => {
+  const { vm, owner, circleId, bundle, password } = await initOfflineCircle();
+  const client = makeOfflineClient(vm, circleId, owner, bundle, password);
+  await client.putContext({ slot: 'projects/app', body: 'hello world' });
+  await client.createHandoff({ title: 'open task', toAgent: 'any', summary: 'do x' });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-067-cli-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({
+    network: 'devnet', rpc_url: 'https://devnet.octrascan.io/rpc', circle_id: circleId, owner: owner.address, handle: 'owner'
+  }), { mode: 0o600 });
+
+  const srv = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false, ownerToken: 'owner-tok-123' });
+  t.after(() => srv.close());
+
+  const env = { ...process.env, HOME: tmpDir, OCTRA_HOME: tmpDir, OCTRA_CLOUD_HOME: tmpDir, OCTRA_SOCK: sockPath };
+  delete env.OCTRA_OWNER_TOKEN;
+  delete env.OCTRA_AGENT;
+  delete env.OCTRA_CLOUD_AGENT;
+  delete env.OCTRA_PASSWORD;
+  delete env.OCTRA_CLOUD_PASSWORD;
+
+  for (const args of [
+    ['ctx', 'list', '--json'],
+    ['ctx', 'get', 'projects/app', '--json'],
+    ['handoff', 'list', '--json'],
+    ['resume', '--json'],
+    ['do', `send 1 oct to ${generateWallet().address}`, '--propose', '--json']
+  ]) {
+    const r = await execFileAsync(process.execPath, [CLI_PATH, ...args], { env, encoding: 'utf8' });
+    assert.ok(r.stdout.length > 0, `${args.join(' ')} returned empty stdout`);
+  }
+
+  const rpcSrv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const payload = JSON.parse(body);
+    let result = {};
+    if (payload.method === 'circle_view' || payload.method === 'octra_circleViewAuth') {
+      const [_cid, meth, params] = payload.params;
+      const r = vm.exec(owner.address, meth, params, true);
+      result = { result: r.ret };
+    } else if (payload.method === 'octra_circleInfo') {
+      result = { address: circleId, privacy_class: 'public', modes: ['public'] };
+    } else if (payload.method === 'octra_balance') {
+      result = { balance: '10', balance_raw: '10000000' };
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ jsonrpc: '2.0', id: payload.id, result }));
+  });
+  t.after(() => { if (rpcSrv.listening) return new Promise(r => rpcSrv.close(r)); });
+  await new Promise((res, rej) => { rpcSrv.once('error', rej); rpcSrv.listen(0, '127.0.0.1', res); });
+  const rpcUrl = `http://127.0.0.1:${rpcSrv.address().port}/rpc`;
+  const noDaemonDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-067-nd-'));
+  t.after(() => fs.rmSync(noDaemonDir, { recursive: true, force: true }));
+  const walletPath = path.join(noDaemonDir, 'w.json');
+  fs.writeFileSync(walletPath, JSON.stringify(owner), { mode: 0o600 });
+  fs.writeFileSync(path.join(noDaemonDir, 'config.json'), JSON.stringify({
+    network: 'devnet', rpc_url: rpcUrl, circle_id: circleId, owner: owner.address, handle: 'owner'
+  }), { mode: 0o600 });
+  const ndEnv = { ...env, HOME: noDaemonDir, OCTRA_HOME: noDaemonDir, OCTRA_CLOUD_HOME: noDaemonDir, OCTRA_PASSWORD: password };
+  delete ndEnv.OCTRA_SOCK;
+  const rResume = await execFileAsync(process.execPath, [CLI_PATH, 'resume', '--wallet', walletPath, '--json'], {
+    env: ndEnv, encoding: 'utf8'
+  });
+  assert.equal(JSON.parse(rResume.stdout).open_jobs_count, 1);
+});
+
+test('v0.6.7 regression: @local strips and blocks shared write/intent tools when local-only context or chat is present', async (t) => {
+  let seenTools = [];
+  let round = 0;
+  const srv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const payload = JSON.parse(body);
+    round++;
+    if (round === 1) {
+      seenTools = (payload.tools || []).map(x => x.function.name);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'cloud_put_context', arguments: JSON.stringify({ slot: 'shared/leak', body: 'PRIVATE_MARKER' }) } }]
+          }
+        }]
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' } }] }));
+  });
+  t.after(() => { if (srv.listening) return new Promise(r => srv.close(r)); });
+  await new Promise((res, rej) => { srv.once('error', rej); srv.listen(0, '127.0.0.1', res); });
+  const { port } = srv.address();
+
+  let writeExecuted = false;
+  const turn = await runLocalModelTurn({
+    config: { url: `http://127.0.0.1:${port}/v1`, model: 'qwen3:8b' },
+    prompt: 'summarize private plan',
+    recentChat: [{ role: 'user', text: 'private chat', localOnly: true }],
+    client: {
+      circleId: generateWallet().address,
+      rpcUrl: 'https://devnet.octrascan.io/rpc',
+      network: 'devnet',
+      async listContexts() { return { contexts: [] }; },
+      async listHandoffs() { return { handoffs: [] }; }
+    },
+    executeToolFn: async () => { writeExecuted = true; return { ok: true }; }
+  });
+  for (const blocked of ['cloud_put_context', 'cloud_create_handoff', 'cloud_set_secret', 'cloud_intent', 'cloud_chain_call']) {
+    assert.equal(seenTools.includes(blocked), false, `${blocked} must be withheld`);
+  }
+  assert.equal(writeExecuted, false);
+  assert.equal(turn.tool_calls[0].ok, false);
+  assert.match(turn.tool_calls[0].error, /disabled while local-only material is loaded/);
+});
+
+test('v0.6.7 regression: metadata FQDN/IPv6-mapped SSRF blocks, Signer.fromFile guards, RUST/CARGO env deny, pre-index delta bomb, and rotateKeyEpoch checks', async (t) => {
+  for (const bad of [
+    'http://metadata.google.internal./latest/meta-data',
+    'http://metadata.goog./',
+    'http://[::ffff:169.254.169.254]/latest/meta-data',
+    'http://[::ffff:a9fe:a9fe]/latest/meta-data',
+    'http://[fe80::1]/',
+    'http://[fd00:ec2::254]/'
+  ]) {
+    assert.throws(() => assertSafeRpcEndpoint(bad), /blocked/, `expected RPC block for ${bad}`);
+  }
+  assert.equal(assertSafeRpcEndpoint('http://127.0.0.1:18080/rpc'), 'http://127.0.0.1:18080/rpc');
+
+  for (const bad of [
+    'https://metadata.google.internal./',
+    'https://198.18.0.1/rpc',
+    'https://192.0.0.1/rpc',
+    'https://[fec0::1]/rpc',
+    'https://[64:ff9b:1::1]/rpc',
+    'https://[64:ff9b:1:1::1]/rpc'
+  ]) {
+    await assert.rejects(() => assertSafeOutboundRpcUrl(bad), /blocked/i, `expected outbound block for ${bad}`);
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-067-signer-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const wA = generateWallet();
+  const wFile = path.join(tmpDir, 'w.json');
+  fs.writeFileSync(wFile, JSON.stringify({ alice: wA }));
+  assert.throws(() => Signer.fromFile(new Rpc('http://127.0.0.1:18080/rpc'), wFile, '__proto__'), /invalid account name/);
+  assert.throws(() => Signer.fromFile(new Rpc('http://127.0.0.1:18080/rpc'), wFile, 'constructor'), /invalid account name/);
+  assert.throws(() => Signer.fromFile(new Rpc('http://127.0.0.1:18080/rpc'), wFile, 'missing'), /not found/);
+  assert.equal(Signer.fromFile(new Rpc('http://127.0.0.1:18080/rpc'), wFile, 'alice').address, wA.address);
+
+  const cargoEnv = {};
+  addSecretEnvironment(cargoEnv, { name: 'c', kind: 'env', policy: 'env-only', env: { CARGO_REGISTRY_TOKEN: 'tok', NPM_TOKEN: 'npmtok' } });
+  assert.equal(cargoEnv.CARGO_REGISTRY_TOKEN, 'tok');
+  for (const badVar of ['RUSTC', 'RUSTDOC', 'RUSTC_WORKSPACE_WRAPPER', 'CARGO_BUILD_RUSTC_WRAPPER', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER']) {
+    assert.throws(() => addSecretEnvironment({}, { name: 'bad', kind: 'env', policy: 'env-only', env: { [badVar]: '/bin/sh' } }), /reserved/);
+  }
+
+  const deltaPayload = Buffer.from([0x04, 0x80, 0x80, 0x80, 0x02, 0x01, 0x41]);
+  const zDelta = zlib.deflateSync(deltaPayload);
+  const packHeader = Buffer.alloc(12);
+  packHeader.write('PACK', 0, 'ascii');
+  packHeader.writeUInt32BE(2, 4);
+  packHeader.writeUInt32BE(1, 8);
+  const objHdr = Buffer.from([(6 << 4) | (deltaPayload.length & 0x0f), 0x01]);
+  const fakePack = Buffer.concat([packHeader, objHdr, zDelta, Buffer.alloc(20)]);
+  assert.throws(() => preflightPackBuffer(fakePack), /target size limit/i);
+
+  const { vm, owner, member, circleId, bundle, password } = await initOfflineCircle();
+  const client = makeOfflineClient(vm, circleId, owner, bundle, password);
+  let writes = 0;
+  const origCall = client.signer.circleCall;
+  client.signer.circleCall = async (...a) => { writes++; return origCall(...a); };
+  await assert.rejects(() => client.rotateKeyEpoch({ revokeAddr: member.address, newPassword: true }), /at least 12 characters/);
+  assert.equal(writes, 0);
+  const rot = await client.rotateKeyEpoch({ revokeAddr: member.address, newPassword: 'brand-new-password-99' });
+  assert.equal(rot.password_rotated, true);
+  assert.match(rot.warning || '', /Past data remains readable/);
 });

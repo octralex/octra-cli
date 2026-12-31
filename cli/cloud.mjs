@@ -137,7 +137,13 @@ async function resolvePassword(opts, promptLabel = 'workspace password: ') {
 function loadWalletOpt(opts) {
   if (!opts.wallet) return null;
   let raw = JSON.parse(fs.readFileSync(opts.wallet, 'utf8'));
-  if (opts.account && raw[opts.account]) raw = raw[opts.account];
+  if (opts.account) {
+    if (opts.account === '__proto__' || opts.account === 'constructor' || opts.account === 'prototype') {
+      throw new Error(`invalid account name: ${opts.account}`);
+    }
+    if (!Object.hasOwn(raw, opts.account)) throw new Error(`account "${opts.account}" not found in wallet file`);
+    raw = raw[opts.account];
+  }
   return raw;
 }
 
@@ -179,8 +185,10 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSoc
     await sessionCall('lock', auth, sockPath, 3000);
     await new Promise((r) => setTimeout(r, 150));
   }
+  const daemonEnv = childEnvironment();
+  if (process.env.ETHERSCAN_API_KEY) daemonEnv.ETHERSCAN_API_KEY = process.env.ETHERSCAN_API_KEY;
   const child = spawn(process.execPath, [__file, '_daemon'], {
-    detached: true, env: childEnvironment(),
+    detached: true, env: daemonEnv,
     stdio: ['pipe', 'ignore', 'ignore']
   });
   const payload = JSON.stringify({
@@ -591,8 +599,9 @@ async function main() {
     const privacyClass = resolvePrivacyForNetwork(opts.privacy || '', network, { explicit: Boolean(opts.privacy) });
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
+    const presetPassword = Boolean(opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD);
     const password = await resolvePassword(opts, 'set new workspace password (12+ chars): ');
-    if (!opts.password && !process.env.OCTRA_PASSWORD && !process.env.OCTRA_CLOUD_PASSWORD && process.stdin.isTTY) {
+    if (!presetPassword && process.stdin.isTTY) {
       const confirm = await promptPassword('confirm workspace password: ');
       if (confirm !== password) throw new Error('passwords do not match');
     }
@@ -923,24 +932,32 @@ async function main() {
   const isAgentSubprocess = Boolean(process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT || opts['as-agent']);
   if (activeSock && activeSock.session_protocol !== 2) throw new Error('an older session is running. run octra lock and reopen octra');
   let ownerToken = isAgentSubprocess ? '' : process.env.OCTRA_OWNER_TOKEN || '';
-  const ownerOps = new Set(['lock', 'circle_view', 'circle_info', 'workspace_record',
-    'ctx_list', 'ctx_get', 'ctx_put', 'ctx_raw',
+  const sharedOps = new Set([
+    'ctx_list', 'ctx_get', 'ctx_put',
     'handoff_list', 'handoff_get', 'handoff_create', 'handoff_claim', 'handoff_note', 'handoff_status',
-    'intent_run', 'member_list', 'member_add',
+    'intent_run'
+  ]);
+  const ownerOps = new Set(['lock', 'circle_view', 'circle_info', 'workspace_record', 'ctx_raw',
+    'member_list', 'member_add',
     'profile_update', 'sync_keys', 'secret_list', 'secret_get', 'secret_put', 'wallet_create', 'wallet_import',
     'wallet_add_watch', 'wallet_approve', 'wallet_reject', 'compute_propose', 'withdraw', 'chat_clear', 'stealth_scan', 'encrypted_balance']);
+  let direct;
+  let directPending;
+  const unlockDirect = () => (directPending ||= getUnlockedClient(clientOpts));
   const session = async (op, params = {}, onProgress) => {
-    const needsOwner = !isAgentSubprocess && !params.callerScope && (ownerOps.has(op) || (op === 'chain_call' && params.rpcUrl));
-    if (needsOwner && !ownerToken) {
+    const attachOwner = !isAgentSubprocess && !params.callerScope && (
+      ownerOps.has(op) || (op === 'chain_call' && params.rpcUrl) || (sharedOps.has(op) && Boolean(ownerToken))
+    );
+    if (attachOwner && !ownerToken) {
       if (!process.stdin.isTTY && !useDirect) throw new Error('owner unlock required. use the interactive octra workspace');
-      direct ||= await getUnlockedClient(clientOpts);
+      direct ||= await unlockDirect();
       ownerToken = ownerSessionToken(direct, activeSock);
     }
     return sessionCall(op, {
       ...params,
       session_id: activeSock?.session_id,
       ...(isAgentSubprocess ? { callerScope: 'cloud' } : {}),
-      ...(needsOwner ? { owner_token: ownerToken } : {})
+      ...(attachOwner ? { owner_token: ownerToken } : {})
     }, undefined, undefined, onProgress);
   };
   const queued = async id => {
@@ -956,17 +973,16 @@ async function main() {
     }
     return (await session('wallet_approve', { id })).proposal;
   };
-  let direct;
   const callOp = async (op, params, fallbackFn) => {
     if (activeSock) return session(op, params);
-    direct ||= await getUnlockedClient(clientOpts);
+    direct ||= await unlockDirect();
     return fallbackFn(direct);
   };
 
   const runWorkspace = async req => {
     if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal octra session');
     if (req.options?.expandOnce && activeSock) throw new Error('lock the current session before authorizing a paid expansion');
-    if (!activeSock) direct ||= await getUnlockedClient(clientOpts);
+    if (!activeSock) direct ||= await unlockDirect();
     return withSaveProgress(report => activeSock ? session('workspace_record', req, report)
       : workspaceOperation(direct, req, report), Boolean(req.options?.confirm) && !opts.json);
   };
@@ -2127,6 +2143,7 @@ async function main() {
     const envNewPw = process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || '';
     delete process.env.OCTRA_NEW_PASSWORD;
     delete process.env.OCTRA_CLOUD_NEW_PASSWORD;
+    if (opts['new-password'] === true) throw new Error('--new-password requires a value of at least 12 characters');
     const newPassword = opts['new-password'] || envNewPw || '';
     const res = await client.rotateKeyEpoch({ revokeAddr: opts.revoke || pos[1] || '', newPassword });
     if (res?.vault_v2) updateWorkspaceVault(client.circleId, res.vault_v2);

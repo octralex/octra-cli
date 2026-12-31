@@ -7,6 +7,11 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const TEST_CORE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-core-suite-'));
+process.env.OCTRA_HOME = TEST_CORE_HOME;
+process.env.OCTRA_CLOUD_HOME = TEST_CORE_HOME;
+process.on('exit', () => { try { fs.rmSync(TEST_CORE_HOME, { recursive: true, force: true }); } catch {} });
 import {
   CIRCLE_RE,
   computeSecretTag,

@@ -26,5 +26,11 @@ fi
 BYTES=$(wc -c < "$OUT" | tr -d ' ')
 B64=$(base64 < "$OUT" | tr -d '\n' | wc -c | tr -d ' ')
 ENTRY=$((B64 * 16))
-SHA=$(shasum -a 256 "$OUT" | awk '{print $1}')
+if command -v shasum >/dev/null 2>&1; then
+  SHA=$(shasum -a 256 "$OUT" | awk '{print $1}')
+elif command -v sha256sum >/dev/null 2>&1; then
+  SHA=$(sha256sum "$OUT" | awk '{print $1}')
+else
+  SHA="unavailable"
+fi
 echo "WASM_BYTES=$BYTES B64_LEN=$B64 ENTRY_WORK=$ENTRY HEADROOM=$((1000000 - ENTRY)) SHA256=$SHA"

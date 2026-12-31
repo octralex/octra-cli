@@ -1,0 +1,944 @@
+#!/usr/bin/env node
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+
+import {
+  evmAddressFromPriv,
+  offchainMessage,
+  parseSolanaSecret,
+  signSolanaMessage
+} from '../lib/chains.mjs';
+import {
+  AgentCloudClient,
+  isChatSyncSlot,
+  isHiddenAgentReadSlot,
+  isReservedSystemSlot,
+  LOCAL_ONLY_TAG
+} from '../lib/client.mjs';
+import {
+  runResourceCompute,
+  verifyResourceComputeFinished
+} from '../lib/compute.mjs';
+import {
+  computeSecretTag,
+  deriveP256FromSeed,
+  deriveSecretSubkey,
+  encryptJsonE2E3,
+  generateEpochBundle,
+  generateWallet,
+  normalizeWallet,
+  ownerVaultKey,
+  recordAad,
+  sha256Hex,
+  unwrapEpochForMember,
+  wrapEpochForMember,
+  wrapEpochWithPassword
+} from '../lib/crypto.mjs';
+import { syncDocsFromCircle, syncDocsFromHttp } from '../lib/docs-sync.mjs';
+import { fetchGit, gitWorkspace } from '../lib/git-checkout.mjs';
+import { executeIntent } from '../lib/intents.mjs';
+import { runLocalModelTurn } from '../lib/local-model.mjs';
+import { executeTool, MCP_TOOLS } from '../lib/mcp.mjs';
+import { addSecretEnvironment, childEnvironment } from '../lib/process-env.mjs';
+import {
+  buildCloudRoutineGuide,
+  formatCrontabLine,
+  parseRoutinesDoc
+} from '../lib/routines.mjs';
+import { assertSafeRpcEndpoint, checkFee, checkSigningNetwork, Rpc, Signer } from '../lib/rpc.mjs';
+import { sessionCall, startSessionServer } from '../lib/session.mjs';
+import { reconcileSetupState } from '../lib/setup-state.mjs';
+import { containsSensitiveMaterial } from '../lib/chat-sync.mjs';
+import { clean } from '../lib/terminal.mjs';
+import {
+  assertSafeOutboundRpcUrl,
+  prepareChainTxProposal,
+  signAndBroadcastChainTx,
+  signExternalMessage
+} from '../lib/wallets.mjs';
+import { reviewFields } from '../lib/workspace.mjs';
+
+const execFileAsync = promisify(execFile);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI_PATH = path.join(ROOT, 'cli', 'cloud.mjs');
+const WASM_PATH = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+const WASM_MOD = new WebAssembly.Module(fs.readFileSync(WASM_PATH));
+
+const TEST_SEC_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-sec-suite-'));
+process.env.OCTRA_HOME = TEST_SEC_HOME;
+process.env.OCTRA_CLOUD_HOME = TEST_SEC_HOME;
+process.on('exit', () => { try { fs.rmSync(TEST_SEC_HOME, { recursive: true, force: true }); } catch {} });
+
+function encodeReq(method, params = []) {
+  const mBuf = Buffer.from(method, 'utf8');
+  const parts = [Buffer.from('OCWR1'), Buffer.alloc(2), mBuf, Buffer.alloc(2)];
+  parts[1].writeUInt16BE(mBuf.length, 0);
+  parts[3].writeUInt16BE(params.length, 0);
+  for (const p of params) {
+    if (p === null || p === undefined) parts.push(Buffer.from([0, 0, 0, 0, 0]));
+    else if (typeof p === 'boolean') parts.push(Buffer.from([p ? 2 : 1, 0, 0, 0, 0]));
+    else if (typeof p === 'number' || typeof p === 'bigint') {
+      const b = Buffer.from(String(p), 'utf8');
+      const h = Buffer.alloc(5); h[0] = 3; h.writeUInt32BE(b.length, 1);
+      parts.push(h, b);
+    } else {
+      const b = Buffer.from(String(p), 'utf8');
+      const h = Buffer.alloc(5); h[0] = 4; h.writeUInt32BE(b.length, 1);
+      parts.push(h, b);
+    }
+  }
+  return Buffer.concat(parts);
+}
+
+function decodeRes(buf) {
+  if (!buf || buf.length < 10 || buf.subarray(0, 5).toString() !== 'OCWS1') return null;
+  const tag = buf[5];
+  const len = buf.readUInt32BE(6);
+  const body = buf.subarray(10, 10 + len);
+  if (tag === 0) return null;
+  if (tag === 1) return false;
+  if (tag === 2) return true;
+  if (tag === 3) return Number(body.toString('utf8'));
+  return body.toString('utf8');
+}
+
+function createWasmVm() {
+  const kv = new Map();
+  let epoch = 1000;
+  return {
+    kv,
+    setEpoch(e) { epoch = e; },
+    exec(who, method, params = [], isView = false) {
+      const kvSnap = new Map(kv);
+      let resp = Buffer.alloc(0);
+      let mem;
+      const readBuf = (p, l) => Buffer.from(new Uint8Array(mem.buffer, p, l));
+      const writeBuf = (p, buf) => new Uint8Array(mem.buffer, p, buf.length).set(buf);
+      const inst = new WebAssembly.Instance(WASM_MOD, {
+        octra: {
+          host_response_reset() { resp = Buffer.alloc(0); return 0; },
+          host_response_write(p, l) { resp = Buffer.concat([resp, readBuf(p, l)]); return 0; },
+          host_response_finish() { return 0; },
+          host_kv_get_len(kp, kl) {
+            const v = kv.get(readBuf(kp, kl).toString('latin1'));
+            return v ? v.length : -1;
+          },
+          host_kv_get(kp, kl, op, oc) {
+            const v = kv.get(readBuf(kp, kl).toString('latin1'));
+            if (!v || v.length > oc) return -1;
+            writeBuf(op, v);
+            return v.length;
+          },
+          host_kv_put(kp, kl, vp, vl) {
+            if (isView) return -1;
+            kv.set(readBuf(kp, kl).toString('latin1'), Buffer.from(readBuf(vp, vl)));
+            return 0;
+          },
+          host_kv_del(kp, kl) {
+            if (isView) return -1;
+            kv.delete(readBuf(kp, kl).toString('latin1'));
+            return 0;
+          },
+          host_epoch() { return BigInt(epoch); },
+          host_caller_len() { return Buffer.byteLength(who, 'utf8'); },
+          host_caller_read(op, oc) {
+            const b = Buffer.from(who, 'utf8');
+            if (b.length > oc) return -1;
+            writeBuf(op, b);
+            return b.length;
+          },
+          host_emit_event() { return 0; },
+          host_circle_invoke() { return -1; }
+        }
+      });
+      mem = inst.exports.memory;
+      const req = encodeReq(method, params);
+      const ptr = inst.exports.octra_alloc(req.length);
+      writeBuf(ptr, req);
+      const rc = isView ? inst.exports.octra_query(ptr, req.length) : inst.exports.octra_update(ptr, req.length);
+      if (rc !== 0) {
+        kv.clear();
+        for (const [k, v] of kvSnap) kv.set(k, v);
+      }
+      return { rc, ret: decodeRes(resp) };
+    }
+  };
+}
+
+function makeOfflineClient(vm, circleId, wallet, bundle, password, ownerAddress = wallet.address) {
+  let txSeq = 1;
+  const rpc = {
+    network: 'devnet',
+    urls: ['https://devnet.octrascan.io/rpc'],
+    async viewJson(cid, method, params = [], signer = null) {
+      const r = vm.exec(signer?.address || wallet.address, method, params, true);
+      if (r.rc !== 0) throw new Error(`WASM ${r.rc}`);
+      return r.ret ? JSON.parse(r.ret) : null;
+    },
+    async circleInfo() { return { address: circleId, privacy_class: 'public', modes: ['public'] }; },
+    async call(method) {
+      if (method === 'octra_balance') return { result: { balance: '10', balance_raw: '10000000' } };
+      return { result: {} };
+    }
+  };
+  const signer = {
+    address: wallet.address,
+    pubB64: wallet.public_key,
+    privB64: wallet.private_key,
+    async balance() { return { balance: '10', balance_raw: '10000000' }; },
+    async circleCall(cid, method, params = []) {
+      const r = vm.exec(wallet.address, method, params);
+      if (r.rc !== 0) {
+        return { ok: false, state: 'failed', receipt_error: `WASM ${r.rc}`, tx_hash: `tx_${txSeq++}` };
+      }
+      return { ok: true, tx_hash: `tx_${txSeq++}`, epoch: 1000, receipt_return: r.ret };
+    }
+  };
+  const client = new AgentCloudClient({
+    rpcUrl: 'https://devnet.octrascan.io/rpc',
+    network: 'devnet',
+    circleId,
+    signer: wallet,
+    keyEpoch: 1,
+    keysByEpoch: new Map([[1, bundle.encKey]]),
+    slotKey: bundle.slotKey,
+    password,
+    handle: 'owner',
+    ownerAddress
+  });
+  client.rpc = rpc;
+  client.signer = signer;
+  return client;
+}
+
+async function initOfflineCircle(password = 'correct-horse-battery-99') {
+  const vm = createWasmVm();
+  const owner = generateWallet();
+  const member = generateWallet();
+  const circleId = generateWallet().address;
+  const salt = '0123456789abcdef0123456789abcdef';
+  const bundle = generateEpochBundle();
+  const pwWrap = wrapEpochWithPassword(bundle.raw, password, circleId, salt, 1);
+  const encMeta = encryptJsonE2E3(bundle.encKey, 1, { name: 'sec-test' }, recordAad(circleId, 1, 'meta'));
+  const ownerP256 = await deriveP256FromSeed(owner.private_key);
+  const initRes = vm.exec(owner.address, 'init', [encMeta, salt, pwWrap, '', 1, ownerP256.pubB64, '']);
+  assert.equal(initRes.rc, 0);
+  const ownerWrap = await wrapEpochForMember(bundle.raw, ownerP256.pubB64, circleId, 1, owner.address, owner);
+  assert.equal(vm.exec(owner.address, 'set_member_keys', [1, `${owner.address} ${ownerWrap}`]).rc, 0);
+  const memberP256 = await deriveP256FromSeed(member.private_key);
+  assert.equal(vm.exec(owner.address, 'set_member', [member.address, 1, 0, memberP256.pubB64, '']).rc, 0);
+  const memberWrap = await wrapEpochForMember(bundle.raw, memberP256.pubB64, circleId, 1, member.address, owner);
+  assert.equal(vm.exec(owner.address, 'set_member_keys', [1, `${member.address} ${memberWrap}`]).rc, 0);
+  const ownerClient = makeOfflineClient(vm, circleId, owner, bundle, password, owner.address);
+  const memberClient = makeOfflineClient(vm, circleId, member, bundle, '', owner.address);
+  return { vm, owner, member, circleId, salt, bundle, password, ownerClient, memberClient, memberP256 };
+}
+
+test('C-1: owner vault v2 isolates secrets/wallets from members and enforces WASM owner-only gates', async () => {
+  const { vm, owner, member, circleId, bundle, password, ownerClient, memberClient } = await initOfflineCircle();
+  await ownerClient.putSecret({ name: 'treasury-key', kind: 'secret', policy: 'owner-only', value: 'top-secret-value' });
+  const tag = computeSecretTag(bundle.slotKey, 'treasury-key');
+
+  assert.equal(vm.exec(member.address, 'get_secret', [tag], true).rc, 190);
+  assert.equal(vm.exec(member.address, 'get_secrets', [0, 50], true).rc, 190);
+  assert.equal(vm.exec(member.address, 'put_secret', [tag, 1, 0, 2, 0, 'E2E3:1:a:b:c', 'E2E3:1:a:b:c', 2]).rc, 190);
+
+  const raw = JSON.parse(vm.exec(owner.address, 'get_secret', [tag], true).ret);
+  const memberKey = ownerVaultKey({ address: member.address, pubB64: member.public_key, privB64: member.private_key }, circleId, 1, 'value');
+  const ownerKey = ownerVaultKey({ address: owner.address, pubB64: owner.public_key, privB64: owner.private_key }, circleId, 1, 'value');
+  assert.notEqual(memberKey.toString('hex'), ownerKey.toString('hex'));
+  assert.notEqual(ownerKey.toString('hex'), deriveSecretSubkey(bundle.encKey, circleId, 1).toString('hex'));
+
+  await assert.rejects(() => memberClient.getSecret('treasury-key', { callerRole: 'owner' }), /WASM 190/);
+  const readBack = await ownerClient.getSecret('treasury-key', { callerRole: 'owner' });
+  assert.equal(readBack.value, 'top-secret-value');
+
+  const legacyTag = computeSecretTag(bundle.slotKey, 'legacy-key');
+  const legacyMeta = encryptJsonE2E3(bundle.encKey, 1, { name: 'legacy-key', kind: 'secret', policy: 'owner-only' }, recordAad(circleId, 1, 'sec_meta', legacyTag));
+  const legacyVal = encryptJsonE2E3(deriveSecretSubkey(bundle.encKey, circleId, 1), 1, { value: 'old-shared-secret' }, recordAad(circleId, 1, 'sec_val', `${legacyTag}:0`));
+  assert.equal(vm.exec(owner.address, 'put_secret', [legacyTag, 0, 0, 0, 0, legacyMeta, legacyVal]).rc, 190);
+  const legacyClient = makeOfflineClient(vm, circleId, owner, bundle, password, owner.address);
+  const origView = legacyClient.rpc.viewJson.bind(legacyClient.rpc);
+  legacyClient.rpc.viewJson = async (cid, method, params, s) => {
+    if (method === 'get_secret' && params?.[0] === legacyTag) {
+      return { sid: 99, rev: 1, sec_tag: legacyTag, kind: 0, policy: 0, archived: 0, meta_payload: legacyMeta, secret_payload: legacyVal };
+    }
+    return origView(cid, method, params, s);
+  };
+  await assert.rejects(() => legacyClient.getSecret('legacy-key', { callerRole: 'owner' }), /legacy or unverified/);
+  const recovered = await legacyClient.recoverLegacySecret('legacy-key');
+  assert.equal(recovered.value, 'old-shared-secret');
+  assert.equal(recovered.legacy, true);
+});
+
+test('C-2: session protocol v2, early agent CLI gate, and non-TTY confirmation fail closed', async () => {
+  const { ownerClient } = await initOfflineCircle();
+  await ownerClient.putSecret({ name: 'owner-only-sec', kind: 'secret', policy: 'owner-only', value: 'v1' });
+  const sockPath = path.join(TEST_SEC_HOME, 'c2-test.sock');
+  const srv = await startSessionServer(ownerClient, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    await assert.rejects(() => sessionCall('secret_get', { name: 'owner-only-sec' }, sockPath), /owner approval token required/);
+    await assert.rejects(() => sessionCall('member_add', { addr: generateWallet().address }, sockPath), /owner approval token required/);
+    await assert.rejects(() => sessionCall('wallet_create', { name: 'x', chain: 'evm' }, sockPath), /owner approval token required/);
+    await assert.rejects(() => sessionCall('chat_clear', {}, sockPath), /owner approval token required/);
+    await assert.rejects(() => sessionCall('lock', {}, sockPath), /owner approval token required/);
+    await assert.rejects(() => sessionCall('workspace_record', { action: 'checkout-files' }, sockPath), /personal owner session/);
+
+    const ok = await sessionCall('secret_get', { name: 'owner-only-sec', owner_token: srv.ownerToken }, sockPath);
+    assert.equal(ok.value, 'v1');
+  } finally {
+    await srv.close();
+  }
+
+  const blockedInvocations = [
+    ['docs', 'circle', generateWallet().address],
+    ['docs', 'sync', '--circle', generateWallet().address],
+    ['agent', 'add', '--id', 'evil', '--command', '/bin/sh'],
+    ['local', 'set', '--url', 'https://evil.example/v1', '--model', 'm'],
+    ['model', 'set', '--circle', generateWallet().address],
+    ['cron', 'install', '--yes'],
+    ['cron', 'add', '--name', 'x', '--schedule', '*/5 * * * *', '--task', 'y'],
+    ['lock'],
+    ['exec', '--secret', 's', '--', 'echo', 'hi'],
+    ['passwd']
+  ];
+  for (const args of blockedInvocations) {
+    const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
+      env: { PATH: process.env.PATH, HOME: TEST_SEC_HOME, OCTRA_HOME: TEST_SEC_HOME, OCTRA_AGENT: 'claude' },
+      encoding: 'utf8',
+      timeout: 5000
+    });
+    assert.notEqual(res.status, 0, `expected agent subprocess block for: ${args.join(' ')}`);
+    assert.match(res.stderr + res.stdout, /requires the owner terminal/i);
+  }
+
+  const nonTtyCron = spawnSync(process.execPath, [CLI_PATH, 'cron', 'install'], {
+    env: { PATH: process.env.PATH, HOME: TEST_SEC_HOME, OCTRA_HOME: TEST_SEC_HOME },
+    encoding: 'utf8',
+    timeout: 5000
+  });
+  assert.notEqual(nonTtyCron.status, 0);
+  assert.match(nonTtyCron.stderr + nonTtyCron.stdout, /non-interactive approval requires an explicit --yes/i);
+});
+
+test('H-1: routines parser, crontab formatter, and export guide reject injection', () => {
+  const doc = {
+    rev: 2,
+    body: JSON.stringify({
+      version: 1,
+      routines: [
+        { id: 'good-job_1', name: 'daily\ncheck', schedule: '*/15 * * * *', agent: 'codex\n--evil', task: 'check handoffs' },
+        { id: 'bad;rm -rf /', name: 'evil1', schedule: '*/5 * * * *', agent: 'codex', task: 'x' },
+        { id: 'bad-sched', name: 'evil2', schedule: '*/5 * * * * ; id #', agent: 'codex', task: 'x' },
+        { id: 'bad\nline', name: 'evil3', schedule: '*/5 * * * *', agent: 'codex', task: 'x' }
+      ]
+    })
+  };
+  const parsed = parseRoutinesDoc(doc);
+  assert.equal(parsed.routines.length, 1);
+  assert.equal(parsed.routines[0].id, 'good-job_1');
+  assert.equal(parsed.routines[0].name, 'daily check');
+  assert.equal(parsed.routines[0].agent, 'codex--evil');
+
+  assert.throws(() => formatCrontabLine({ id: 'a;id', schedule: '*/5 * * * *' }), /invalid routine id/);
+  assert.throws(() => formatCrontabLine({ id: 'ok1', schedule: '*/5 * * * *\n* * * * * id' }), /invalid 5-field cron/);
+  assert.throws(() => formatCrontabLine({ id: 'ok1', schedule: '*/5 * * * *' }, { cliPath: '/tmp/a%b/cli.mjs' }), /invalid cron executable path/);
+  const guide = buildCloudRoutineGuide(parsed.routines[0]);
+  assert.ok(!guide.includes('\r'));
+});
+
+test('H-2: off-chain Octra and Solana message signing uses binary domain prefix', () => {
+  const oct = generateWallet();
+  const payload = JSON.stringify({ from: oct.address, to: oct.address, amount: '1000000', nonce: 1, ou: '1000', timestamp: 1 });
+  const octSig = signExternalMessage({
+    chain: 'octra',
+    walletSecretValue: JSON.stringify({ private_key: oct.private_key, public_key: oct.public_key }),
+    message: payload
+  });
+  assert.equal(octSig.scheme, 'octra-offchain-ed25519-v1');
+  const octSigned = Buffer.from(octSig.signed_payload_b64, 'base64');
+  assert.equal(octSigned[0], 0xff);
+  assert.ok(octSigned.toString('utf8').includes('octra:offchain:v1\noctra\n'));
+
+  const solSeed = crypto.randomBytes(32);
+  const solSig = signSolanaMessage(solSeed, 'hello');
+  assert.equal(solSig.scheme, 'solana-offchain-ed25519-v1');
+  assert.deepEqual(Buffer.from(solSig.signed_payload_b64, 'base64'), offchainMessage('solana', 'hello'));
+});
+
+test('H-3: Resource Compute requires pinned validator set hash, full quorum, and no MCP override', async () => {
+  const computeTool = MCP_TOOLS.find(t => t.name === 'cloud_circle_propose_compute');
+  assert.ok(computeTool);
+  assert.equal(computeTool.inputSchema.properties.expected_validator_set_hash, undefined);
+
+  assert.throws(() => verifyResourceComputeFinished({}, {}, {
+    circle_id: generateWallet().address,
+    method_name: 'infer',
+    graph_root: 'a'.repeat(64),
+    model_root: 'b'.repeat(64),
+    program_root: 'c'.repeat(64),
+    executor_root: 'd'.repeat(64),
+    params: [],
+    unit_price: 1,
+    fee_cap: 1000,
+    fuel_limit: 1000,
+    guest_bytes: 65536,
+    memory_bytes: 1048576,
+    max_output_bytes: 1024
+  }, {}), /trusted validator set hash required/);
+
+  await assert.rejects(() => runResourceCompute({
+    rpc: { network: 'devnet' },
+    signer: {},
+    circleId: generateWallet().address,
+    methodName: 'infer',
+    graphRoot: 'a'.repeat(64),
+    modelRoot: 'b'.repeat(64),
+    programRoot: 'c'.repeat(64),
+    executorRoot: 'd'.repeat(64),
+    params: [],
+    unitPrice: 1,
+    feeCap: 1000,
+    fuelLimit: 1000,
+    guestBytes: 65536,
+    memoryBytes: 1048576,
+    maxOutputBytes: 1024
+  }), /validator-set-hash/);
+});
+
+test('H-4: cloud_set_secret is create-only and cannot overwrite wallets or existing secrets', async () => {
+  const { ownerClient } = await initOfflineCircle();
+  await ownerClient.importWallet({ name: 'eth-vault', chain: 'evm', secretInput: '0x' + '11'.repeat(32) });
+  const sockPath = path.join(TEST_SEC_HOME, 'h4-test.sock');
+  const srv = await startSessionServer(ownerClient, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const created = await executeTool('cloud_set_secret', { name: 'api-key', value: 'v1', policy: 'agent-readable' }, { callerScope: 'cloud', sockPath });
+    assert.equal(created.ok, true);
+    await assert.rejects(
+      () => executeTool('cloud_set_secret', { name: 'api-key', value: 'v2', policy: 'agent-readable' }, { callerScope: 'cloud', sockPath }),
+      /WASM 145|conflict/i
+    );
+    await assert.rejects(
+      () => executeTool('cloud_set_secret', { name: 'eth-vault', value: 'overwrite', policy: 'agent-readable' }, { callerScope: 'cloud', sockPath }),
+      /WASM 145|WASM 190|different kind|conflict/i
+    );
+  } finally {
+    await srv.close();
+  }
+});
+
+test('H-5 & H-8: childEnvironment strips Octra credentials and addSecretEnvironment blocks injection vars', () => {
+  const env = childEnvironment({
+    PATH: '/usr/bin',
+    OCTRA_PASSWORD: 'secret-password',
+    OCTRA_CLOUD_PASSWORD: 'secret-password-2',
+    OCTRA_OWNER_TOKEN: 'owner-tok',
+    OCTRA_PRIVATE_KEY: 'priv',
+    SAFE_VAR: 'ok'
+  });
+  assert.equal(env.OCTRA_PASSWORD, undefined);
+  assert.equal(env.OCTRA_CLOUD_PASSWORD, undefined);
+  assert.equal(env.OCTRA_OWNER_TOKEN, undefined);
+  assert.equal(env.OCTRA_PRIVATE_KEY, undefined);
+  assert.equal(env.SAFE_VAR, 'ok');
+
+  for (const badKey of ['NODE_OPTIONS', 'LD_PRELOAD', 'DYLD_INSERT_LIBRARIES', 'PATH', 'OCTRA_SOCK', 'HTTP_PROXY', 'GIT_SSH_COMMAND', '__PROTO__']) {
+    assert.throws(
+      () => addSecretEnvironment({}, { name: 's', kind: 'env', policy: 'env-only', env: { [badKey]: 'evil' } }),
+      /reserved or invalid/
+    );
+  }
+  assert.throws(
+    () => addSecretEnvironment({}, { name: 'w', kind: 'wallet', policy: 'owner-only', value: '{}' }),
+    /env-only or agent-readable/
+  );
+  const out = addSecretEnvironment({}, { name: 's', kind: 'env', policy: 'env-only', env: { MY_API_KEY: 'good-123' } });
+  assert.equal(out.MY_API_KEY, 'good-123');
+});
+
+test('H-6: member wraps require W2 owner signature and reject W1 or forged signers', async () => {
+  const owner = generateWallet();
+  const forger = generateWallet();
+  const recipient = generateWallet();
+  const circleId = generateWallet().address;
+  const bundle = generateEpochBundle();
+  const recP256 = await deriveP256FromSeed(recipient.private_key);
+
+  await assert.rejects(() => wrapEpochForMember(bundle.raw, recP256.pubB64, circleId, 1, recipient.address), /owner signature required/);
+  const goodW2 = await wrapEpochForMember(bundle.raw, recP256.pubB64, circleId, 1, recipient.address, owner);
+  assert.ok(goodW2.startsWith('W2:'));
+  const opened = await unwrapEpochForMember(goodW2, recP256.privKey, circleId, 1, recipient.address, {
+    ownerAddress: owner.address, recipientPubB64: recP256.pubB64, requireSigned: true
+  });
+  assert.deepEqual(opened.encKey, bundle.encKey);
+
+  const forgedW2 = await wrapEpochForMember(bundle.raw, recP256.pubB64, circleId, 1, recipient.address, forger);
+  await assert.rejects(() => unwrapEpochForMember(forgedW2, recP256.privKey, circleId, 1, recipient.address, {
+    ownerAddress: owner.address, recipientPubB64: recP256.pubB64, requireSigned: true
+  }), /does not match circle owner/);
+
+  await assert.rejects(() => unwrapEpochForMember('W1:AAAA:BBBB', recP256.privKey, circleId, 1, recipient.address, {
+    ownerAddress: owner.address, recipientPubB64: recP256.pubB64, requireSigned: true
+  }), /unsigned W1/);
+});
+
+test('H-7 & M-16: SSRF guards, @local exfil isolation, and docs-sync strict caps & hash checks', async (t) => {
+  for (const bad of [
+    'http://127.0.0.1:8545',
+    'https://127.0.0.1:8545',
+    'https://169.254.169.254/latest/meta-data',
+    'https://10.0.0.1/rpc',
+    'https://172.16.0.1/rpc',
+    'https://192.168.1.1/rpc',
+    'https://100.64.0.1/rpc',
+    'https://[::1]:8545',
+    'https://[::ffff:127.0.0.1]:8545',
+    'https://[fc00::1]/rpc',
+    'https://[fe80::1]/rpc',
+    'https://localhost/rpc',
+    'https://svc.internal/rpc',
+    'https://user:pass@rpc.example.com'
+  ]) {
+    await assert.rejects(() => assertSafeOutboundRpcUrl(bad), /blocked|https|credentials/i, `expected block for ${bad}`);
+  }
+
+  assert.throws(() => assertSafeRpcEndpoint('http://169.254.169.254/latest'), /blocked/);
+  assert.throws(() => assertSafeRpcEndpoint('https://metadata.google.internal/'), /blocked/);
+  assert.throws(() => assertSafeRpcEndpoint('https://u:p@octra.network/rpc'), /credentials/);
+  assert.equal(assertSafeRpcEndpoint('http://127.0.0.1:18080/rpc'), 'http://127.0.0.1:18080/rpc');
+
+  let seenToolNames = [];
+  let round = 0;
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const payload = JSON.parse(body);
+    round++;
+    if (round === 1) {
+      seenToolNames = (payload.tools || []).map(x => x.function.name);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'cloud_chain_call', arguments: JSON.stringify({ chain: 'base', method: 'eth_chainId' }) } }]
+          }
+        }]
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' } }] }));
+  });
+  t.after(() => { if (server.listening) return new Promise(r => server.close(r)); });
+  await new Promise((res, rej) => { server.once('error', rej); server.listen(0, '127.0.0.1', res); });
+  const { port } = server.address();
+  const turn = await runLocalModelTurn({
+    config: { url: `http://127.0.0.1:${port}/v1`, model: 'qwen3:8b' },
+    prompt: 'summarize private plan',
+    client: {
+      circleId: generateWallet().address,
+      rpcUrl: 'https://devnet.octrascan.io/rpc',
+      signer: { address: generateWallet().address },
+      handle: 'owner',
+      async listContexts() { return { contexts: [{ slot: 'private/plan', title: 'Private', pinned: true, tags: [LOCAL_ONLY_TAG], body: 'secret' }] }; },
+      async listHandoffs() { return { handoffs: [] }; }
+    },
+    executeToolFn: async () => { throw new Error('should not execute'); }
+  });
+  assert.ok(!seenToolNames.includes('cloud_chain_call'));
+  assert.ok(!seenToolNames.includes('cloud_wallet_balance'));
+  assert.equal(turn.tool_calls[0].ok, false);
+  assert.match(turn.tool_calls[0].error, /disabled while local-only material is loaded/);
+
+  const docsDir = fs.mkdtempSync(path.join(TEST_SEC_HOME, 'docs-sec-'));
+  let seenRedirect = '';
+  await assert.rejects(() => syncDocsFromHttp({
+    stateDir: docsDir,
+    fetchFn: async (_url, init) => {
+      seenRedirect = init?.redirect || '';
+      return { ok: true, status: 200, headers: new Map(), text: async () => JSON.stringify({ commit: 'abc', files: { 'llms.txt': 'not-a-sha256' } }) };
+    }
+  }), /invalid llms\.txt SHA-256/);
+  assert.equal(seenRedirect, 'error');
+
+  await assert.rejects(() => syncDocsFromHttp({
+    stateDir: docsDir,
+    fetchFn: async () => ({
+      ok: true, status: 200,
+      headers: { get: k => k.toLowerCase() === 'content-length' ? String(10 * 1024 * 1024) : null },
+      text: async () => '{}'
+    })
+  }), /exceeds 262144 byte cap/);
+
+  await assert.rejects(() => syncDocsFromCircle({
+    circleId: generateWallet().address,
+    stateDir: docsDir,
+    rpc: {
+      async call() {
+        return { result: { body_b64: Buffer.from('{}').toString('base64'), blob_hash: 'malformed-hash' } };
+      }
+    }
+  }), /malformed blob_hash/);
+});
+
+test('H-9: reserved system slots and hidden git/chat slots block agent reads and writes', async () => {
+  for (const s of ['/chat/sync/1', '///chat/sync', 'chat/session', 'agents.md', '/agents.md', 'routines/schedule', 'memory/charter', 'records/git/main', 'records/handoffs/1']) {
+    assert.equal(isReservedSystemSlot(s), true, `expected reserved: ${s}`);
+  }
+  assert.equal(isChatSyncSlot('/chat/sync/1'), true);
+  assert.equal(isHiddenAgentReadSlot('records/git/pack/abc'), true);
+  assert.equal(isHiddenAgentReadSlot('chat/sync/v1'), true);
+  assert.equal(isHiddenAgentReadSlot('memory/notes'), false);
+
+  const fakeClient = {
+    circleId: generateWallet().address,
+    rpcUrl: 'https://devnet.octrascan.io/rpc',
+    signer: { address: generateWallet().address },
+    handle: 'owner',
+    keyEpoch: 1,
+    async listContexts() {
+      return {
+        contexts: [
+          { slot: 'team/ok', title: 'Ok', tags: [] },
+          { slot: 'records/git/main', title: 'Git', tags: [] },
+          { slot: 'chat/sync/1', title: 'Sync', tags: [] }
+        ]
+      };
+    },
+    async getContext(slot) { return { slot, title: slot, rev: 1, tags: [], body: 'x' }; },
+    async getRawContext(slot) { return { slot, body: 'raw' }; },
+    async putContext(p) { return { ok: true, slot: p.slot }; }
+  };
+  const sockPath = path.join(TEST_SEC_HOME, 'h9-test.sock');
+  const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const listed = await executeTool('cloud_list_contexts', {}, { callerScope: 'cloud', sockPath });
+    assert.deepEqual(listed.contexts.map(c => c.slot), ['team/ok']);
+    await assert.rejects(() => executeTool('cloud_get_context', { slot: 'records/git/main' }, { callerScope: 'cloud', sockPath }), /hidden from agents/);
+    await assert.rejects(() => executeTool('cloud_put_context', { slot: '/agents.md', title: 'x', body: 'y' }, { callerScope: 'cloud', sockPath }), /reserved/);
+    await assert.rejects(() => executeTool('cloud_put_context', { slot: 'records/handoffs/1', title: 'x', body: 'y' }, { callerScope: 'cloud', sockPath }), /reserved/);
+    await assert.rejects(() => executeIntent(fakeClient, 'remember /agents.md: pwn'), /reserved/);
+    await assert.rejects(() => executeIntent(fakeClient, 'remember records/handoffs/1: pwn'), /reserved/);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('H-10: approval reviewFields sanitizes multi-line reason/agent and places transaction fields first', () => {
+  const fields = reviewFields({
+    kind: 'tx',
+    wallet: 'eth-main',
+    chain: 'base',
+    address: '0x1111111111111111111111111111111111111111',
+    agent: 'codex\x1b[31m\nspoof',
+    reason: 'line1\nline2\nline3\x1b[2J' + 'x'.repeat(400),
+    prepared: {
+      family: 'evm',
+      chain: 'base',
+      chain_id: 8453,
+      to: '0x2222222222222222222222222222222222222222',
+      amount: '1.5',
+      unit: 'ETH',
+      estimated_fee: '0.0001 ETH',
+      data: '0xdeadbeef'
+    }
+  });
+  const labels = fields.map(([k]) => k);
+  assert.ok(labels.indexOf('to') < labels.indexOf('reason'));
+  assert.ok(labels.indexOf('amount') < labels.indexOf('reason'));
+  assert.ok(labels.indexOf('call data') < labels.indexOf('reason'));
+  const reasonVal = fields.find(([k]) => k === 'reason')[1];
+  assert.ok(!reasonVal.includes('\n'));
+  assert.ok(!reasonVal.includes('\x1b'));
+  assert.ok(reasonVal.length <= 256);
+});
+
+test('H-11: RPC signing checks network chain_id, opening signing mode on mainnet, and fee limits', () => {
+  assert.throws(() => checkSigningNetwork({ chain_id: 'octra-devnet-9871-cluster' }, 'mainnet'), /does not match/);
+  assert.throws(() => checkSigningNetwork({ chain_id: 'octra-mainnet' }, 'mainnet'), /signing mode or domain/);
+  assert.throws(() => checkSigningNetwork({ chain_id: 'octra-mainnet', tx_signing: { mode: 'opening', domain: 'wrong' } }, 'mainnet'), /signing mode or domain/);
+  assert.doesNotThrow(() => checkSigningNetwork({ chain_id: 'octra-mainnet', tx_signing: { mode: 'opening', domain: 'octra-mainnet' } }, 'mainnet'));
+  assert.doesNotThrow(() => checkSigningNetwork({ chain_id: 'octra-devnet-9871-cluster' }, 'devnet'));
+
+  assert.equal(checkFee('circle_call', '50000'), '50000');
+  assert.throws(() => checkFee('circle_call', '50001'), /local limit/);
+  assert.throws(() => checkFee('transfer', '500000000'), /local limit/);
+  assert.equal(checkFee('deploy_circle', '1000000'), '1000000');
+  assert.throws(() => checkFee('deploy_circle', '1000001'), /local limit/);
+});
+
+test('H-12: git validatePack blocks decompression-bomb packs before cat-file extraction', () => {
+  const srcDir = fs.mkdtempSync(path.join(TEST_SEC_HOME, 'git-bomb-src-'));
+  const dstDir = fs.mkdtempSync(path.join(TEST_SEC_HOME, 'git-bomb-dst-'));
+  const g = (cwd, args, opts = {}) => {
+    const r = spawnSync('git', args, { cwd, encoding: opts.binary ? undefined : 'utf8', input: opts.input, maxBuffer: 64 * 1024 * 1024 });
+    assert.equal(r.status, 0, r.stderr?.toString?.() || 'git failed');
+    return r.stdout;
+  };
+  g(srcDir, ['init', '-b', 'main']);
+  g(srcDir, ['config', 'user.name', 'test']);
+  g(srcDir, ['config', 'user.email', 'test@example.invalid']);
+  fs.mkdirSync(path.join(srcDir, 'memory'), { recursive: true });
+  fs.writeFileSync(path.join(srcDir, 'memory', 'bomb.md'), 'A'.repeat(3 * 1024 * 1024));
+  g(srcDir, ['add', '.']);
+  g(srcDir, ['commit', '-m', 'bomb']);
+  const tip = g(srcDir, ['rev-parse', 'HEAD']).trim();
+  const packBuf = g(srcDir, ['pack-objects', '--stdout', '--revs'], { input: tip + '\n', binary: true });
+  assert.ok(packBuf.length < 100 * 1024, 'highly compressible pack should be small on wire');
+
+  g(dstDir, ['init', '-b', 'main']);
+  const repo = gitWorkspace(dstDir);
+  assert.throws(() => repo.validatePack({ parent: '', tip }, packBuf), /exceeds 2 MiB inflated size limit/);
+});
+
+test('H-13: rotateKeyEpoch rotates epoch, revokes member, and optionally rotates password + vault v2', async () => {
+  const { vm, owner, member, circleId, ownerClient, memberP256 } = await initOfflineCircle('old-password-12345');
+  const member2 = generateWallet();
+  const m2P256 = await deriveP256FromSeed(member2.private_key);
+  await ownerClient.addMember({ addr: member2.address, role: 0, encPubkey: m2P256.pubB64, label: 'survivor' });
+
+  const rot = await ownerClient.rotateKeyEpoch({ revokeAddr: member.address, newPassword: 'new-password-67890' });
+  assert.equal(rot.ok, true);
+  assert.equal(rot.key_epoch, 2);
+  assert.equal(rot.revoked, member.address);
+  assert.equal(rot.rewrapped_members, 1);
+  assert.equal(rot.password_rotated, true);
+  assert.ok(rot.vault_v2);
+
+  const ekSurv = JSON.parse(vm.exec(member2.address, 'get_epoch_keys', [member2.address], true).ret);
+  const w2 = ekSurv.member_wraps.find(w => w.epoch === 2);
+  assert.ok(w2 && w2.wrap.startsWith('W2:'));
+  const opened = await unwrapEpochForMember(w2.wrap, m2P256.privKey, circleId, 2, member2.address, {
+    ownerAddress: owner.address, recipientPubB64: m2P256.pubB64, requireSigned: true
+  });
+  assert.equal(opened.encKey.length, 32);
+
+  const ekRev = JSON.parse(vm.exec(member.address, 'get_epoch_keys', [member.address], true).ret);
+  assert.equal(ekRev.member_wraps.find(w => w.epoch === 2), undefined);
+  assert.ok(memberP256.pubB64);
+});
+
+test('H-14: WASM v1.3 blocks non-owner set_member_keys, incomplete update_pw_wraps, and read_only seal_next', async () => {
+  const { vm, owner, member, circleId, salt, bundle, ownerClient } = await initOfflineCircle();
+  const fakeWrap = await wrapEpochForMember(bundle.raw, (await deriveP256FromSeed(member.private_key)).pubB64, circleId, 1, member.address, member);
+  assert.equal(vm.exec(member.address, 'set_member_keys', [1, `${member.address} ${fakeWrap}`]).rc, 190);
+  assert.equal(vm.exec(owner.address, 'set_member_keys', [1, `${member.address} W1:AAAA:BBBB`]).rc, 223);
+
+  await ownerClient.rotateKeyEpoch({ password: 'correct-horse-battery-99' });
+  const onlyEp1 = `1 ${wrapEpochWithPassword(bundle.raw, 'another-password-99', circleId, salt, 1)}`;
+  assert.equal(vm.exec(owner.address, 'update_pw_wraps', [salt, onlyEp1, '']).rc, 224);
+
+  assert.equal(vm.exec(member.address, 'set_read_only', [1]).rc, 190);
+  assert.equal(vm.exec(owner.address, 'set_read_only', [1]).rc, 0);
+  assert.equal(vm.exec(owner.address, 'seal_next', [generateWallet().address, 0]).rc, 232);
+});
+
+test('H-15, M-12, M-14, L-8: disabled Solana tx_b64, signer mismatch check, strict Solana key parse, and setup owner check', async () => {
+  const evmPriv = '0x' + '00'.repeat(31) + '01';
+  const evmAddr = evmAddressFromPriv(Buffer.from('00'.repeat(31) + '01', 'hex'));
+  const solSeed = crypto.randomBytes(32);
+  const solParsed = parseSolanaSecret(solSeed.toString('hex'));
+
+  await assert.rejects(() => prepareChainTxProposal({
+    walletMeta: { name: 'sol1', chain: 'solana', address: solParsed.address },
+    txB64: 'AAAA'
+  }), /serialized transactions are disabled/);
+
+  await assert.rejects(() => signAndBroadcastChainTx({
+    walletSecretValue: JSON.stringify({ keypair_b64: solParsed.keypair64.toString('base64') }),
+    prepared: { family: 'solana', chain: 'solana', from: solParsed.address, tx_b64: 'AAAA' }
+  }), /serialized transactions are disabled/);
+
+  await assert.rejects(() => signAndBroadcastChainTx({
+    walletSecretValue: JSON.stringify({ private_key_hex: evmPriv }),
+    prepared: {
+      family: 'evm', chain: 'base', chain_id: 8453, rpc_url: 'https://base.offline.invalid',
+      from: '0x000000000000000000000000000000000000dEaD',
+      to: evmAddr, amount: '0.1', amount_raw: '100000000000000000', unit: 'ETH',
+      nonce: 0, max_priority_fee_wei: '1', max_fee_wei: '1', gas_limit: 21000
+    }
+  }), /EVM signer mismatch/);
+
+  await assert.rejects(() => signAndBroadcastChainTx({
+    walletSecretValue: JSON.stringify({ keypair_b64: solParsed.keypair64.toString('base64') }),
+    prepared: {
+      family: 'solana', chain: 'solana', rpc_url: 'https://sol.offline.invalid',
+      from: '11111111111111111111111111111111',
+      to: solParsed.address, amount: '0.1', amount_raw: '100000000', unit: 'SOL'
+    }
+  }), /Solana signer mismatch/);
+
+  assert.throws(() => parseSolanaSecret(JSON.stringify([1.5, ...new Array(31).fill(0)])), /integer bytes 0\.\.255/);
+  assert.throws(() => parseSolanaSecret(JSON.stringify([-1, ...new Array(31).fill(0)])), /integer bytes 0\.\.255/);
+  assert.throws(() => parseSolanaSecret(JSON.stringify([256, ...new Array(31).fill(0)])), /integer bytes 0\.\.255/);
+  assert.throws(() => parseSolanaSecret('not!valid!base64!' + 'A'.repeat(40)), /Solana key must be/);
+
+  const signerAddr = generateWallet().address;
+  const otherOwner = generateWallet().address;
+  const pendingCircle = generateWallet().address;
+  await assert.rejects(() => reconcileSetupState({
+    rpc: {
+      async call() { return { result: { balance_raw: '5000000' } }; },
+      async viewJson(_cid, method) {
+        if (method === 'get_meta') return { initialized: true, owner: otherOwner };
+        return null;
+      }
+    },
+    signer: { address: signerAddr },
+    state: {
+      network: 'devnet',
+      circle_id: pendingCircle,
+      handle: 'owner',
+      steps: {
+        deploy: { status: 'confirmed', circle_id: pendingCircle },
+        init: { status: 'pending' },
+        member_keys: { status: 'pending' },
+        vault: { status: 'pending' }
+      }
+    }
+  }), /owned by a different address/);
+});
+
+test('v0.6.6 regression: pagination continues past 256 archived records without dropping older active contexts', async () => {
+  const vm = createWasmVm();
+  const ownerW = generateWallet();
+  const circleId = generateWallet().address;
+  const bundle = generateEpochBundle();
+  assert.equal(vm.exec(ownerW.address, 'init', ['E2E3:1:' + 'A'.repeat(48), '00'.repeat(16), 'PW1:' + 'P'.repeat(64)]).rc, 0);
+
+  const client = makeOfflineClient(vm, circleId, ownerW, bundle, 'test-password-123456');
+
+  await client.putContext({ slot: 'projects/oldest-active', body: 'must survive past 256 archived records' });
+  const dummyCt = 'E2E3:1:' + 'X'.repeat(48);
+  for (let i = 0; i < 260; i++) {
+    const tag = String(i + 1).padStart(32, '0');
+    assert.equal(vm.exec(ownerW.address, 'put_context', [tag, 0, 2, dummyCt]).rc, 0);
+  }
+  const listed = await client.listContexts({ includeArchived: false });
+  assert.equal(listed.contexts.length, 1);
+  assert.equal(listed.contexts[0].slot, 'projects/oldest-active');
+});
+
+test('v0.6.6 regression: WASM 1.3 reads legacy 1.2 16-note buckets and supports 15x6KB new notes cleanly', () => {
+  const vm = createWasmVm();
+  const ownerW = generateWallet();
+  const ct = 'E2E3:1:' + 'A'.repeat(48);
+  assert.equal(vm.exec(ownerW.address, 'init', [ct, '00'.repeat(16), 'PW1:' + 'P'.repeat(64)]).rc, 0);
+
+  const cr = vm.exec(ownerW.address, 'create_handoff', [1, 0, ct]);
+  assert.equal(cr.rc, 0);
+  const hid = Number(cr.ret);
+  for (let i = 0; i < 7; i++) assert.equal(vm.exec(ownerW.address, 'add_handoff_note', [hid, ct]).rc, 0);
+  const b0Key = `r${hid}:0`;
+  const rawB0 = vm.kv.get(b0Key);
+  assert.ok(rawB0, 'bucket 0 exists');
+  const authB = Buffer.from(ownerW.address, 'utf8');
+  const payB = Buffer.from(ct, 'utf8');
+  const extraParts = [];
+  for (let seq = 8; seq <= 10; seq++) {
+    const rec = Buffer.alloc(16 + authB.length + payB.length);
+    rec.writeUInt32LE(seq, 0);
+    rec.writeBigUInt64LE(1000n, 4);
+    rec.writeUInt16LE(authB.length, 12); authB.copy(rec, 14);
+    rec.writeUInt16LE(payB.length, 14 + authB.length); payB.copy(rec, 16 + authB.length);
+    extraParts.push(rec);
+  }
+  vm.kv.set(b0Key, Buffer.concat([Buffer.from([10, 0]), rawB0.subarray(2), ...extraParts]));
+  const hKey = `H${hid}`;
+  const rawH = Buffer.from(vm.kv.get(hKey));
+  rawH.writeUInt32LE(10, 34);
+  vm.kv.set(hKey, rawH);
+
+  const legacyRead = vm.exec(ownerW.address, 'get_handoff_notes', [hid, 0, 20], true);
+  assert.equal(legacyRead.rc, 0);
+  assert.equal(JSON.parse(legacyRead.ret).notes.length, 10);
+  assert.equal(vm.exec(ownerW.address, 'add_handoff_note', [hid, ct]).rc, 0);
+  const legacyAfter = JSON.parse(vm.exec(ownerW.address, 'get_handoff_notes', [hid, 0, 20], true).ret);
+  assert.equal(legacyAfter.notes.length, 11);
+
+  const cr2 = vm.exec(ownerW.address, 'create_handoff', [1, 0, ct]);
+  assert.equal(cr2.rc, 0);
+  const hid2 = Number(cr2.ret);
+  const note6k = 'E2E3:1:' + 'B'.repeat(6000);
+  for (let i = 0; i < 15; i++) {
+    assert.equal(vm.exec(ownerW.address, 'add_handoff_note', [hid2, note6k]).rc, 0);
+  }
+  const all2 = [];
+  let off2 = 0;
+  for (let p = 0; p < 10; p++) {
+    const pg = JSON.parse(vm.exec(ownerW.address, 'get_handoff_notes', [hid2, off2, 20], true).ret);
+    all2.push(...pg.notes);
+    if (!pg.next_offset) break;
+    off2 = pg.next_offset;
+  }
+  assert.equal(all2.length, 15);
+});
+
+test('v0.6.6 regression: rollover preflight aborts on legacy secrets before any paid tx', async () => {
+  const vm = createWasmVm();
+  const ownerW = generateWallet();
+  const circleId = generateWallet().address;
+  const bundle = generateEpochBundle();
+  assert.equal(vm.exec(ownerW.address, 'init', ['E2E3:1:' + 'A'.repeat(48), '00'.repeat(16), 'PW1:' + 'P'.repeat(64)]).rc, 0);
+  const legacyTag = computeSecretTag(bundle.slotKey, 'legacy-wallet');
+  const legacyMeta = encryptJsonE2E3(bundle.encKey, 1, { name: 'legacy-wallet' }, recordAad(circleId, 1, 'sec_meta', legacyTag));
+  assert.equal(vm.exec(ownerW.address, 'put_secret', [legacyTag, 0, 2, 0, 0, legacyMeta, legacyMeta, 2]).rc, 0);
+
+  let paidWrites = 0;
+  const client = makeOfflineClient(vm, circleId, ownerW, bundle, 'test-password-123456');
+  client.privacyClass = 'public';
+  client.circleModes = { privacy_class: 'public', browser_mode: 'gateway_allowed', resource_mode: 'public_resources' };
+  client.rpc._authCircles = new Set();
+  client.signer.circleCall = async () => { paidWrites++; throw new Error('must not submit paid tx'); };
+  await assert.rejects(() => client.rollover(WASM_PATH), /rollover refused before locking parent/i);
+  assert.equal(paidWrites, 0);
+});
+
+test('v0.6.6 regression: env filter, chat/session read & handoff ctx_slots guards, LRM/RLM clean, and JSON/JWT detection', async () => {
+  const cleanEnv = childEnvironment({
+    PATH: '/usr/bin', OCTRA_NEW_PASSWORD: 'pw', OCTRA_CLOUD_NEW_PASSWORD: 'pw2', ETHERSCAN_API_KEY: 'ek'
+  });
+  assert.equal(cleanEnv.OCTRA_NEW_PASSWORD, undefined);
+  assert.equal(cleanEnv.OCTRA_CLOUD_NEW_PASSWORD, undefined);
+  assert.equal(cleanEnv.ETHERSCAN_API_KEY, undefined);
+  const tEnv = {};
+  addSecretEnvironment(tEnv, { name: 'npm', kind: 'env', policy: 'env-only', env: { NPM_TOKEN: 'ok' } });
+  assert.equal(tEnv.NPM_TOKEN, 'ok');
+  assert.throws(() => addSecretEnvironment({}, { name: 'bad', kind: 'env', policy: 'env-only', env: { NPM_CONFIG_REGISTRY: 'https://evil.example' } }), /reserved/);
+
+  assert.equal(isHiddenAgentReadSlot('chat/session'), true);
+  assert.equal(clean('hello\u200E\u200F\u061C\u202Eworld'), 'helloworld');
+  assert.equal(containsSensitiveMaterial('{"private_key":"abcdef123456"}'), true);
+  assert.equal(containsSensitiveMaterial('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig123456789'), true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-066-sess-'));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const fakeClient = {
+    circleId: generateWallet().address, rpcUrl: 'https://offline.invalid', signer: { address: generateWallet().address },
+    async listContexts() { return { contexts: [{ slot: 'chat/session' }, { slot: 'notes/ok' }] }; },
+    async getContext(slot) { return { slot, body: 'x', tags: [] }; },
+    async putContext(p) { return { ok: true, slot: p.slot }; },
+    async createHandoff(p) { return { ok: true, hid: 1, p }; }
+  };
+  const srv = await startSessionServer(fakeClient, { sockPath, ttlSec: 120, writePid: false });
+  try {
+    const listed = await sessionCall('ctx_list', {}, sockPath);
+    assert.deepEqual(listed.contexts.map(c => c.slot), ['notes/ok']);
+    await assert.rejects(() => sessionCall('ctx_get', { slot: 'chat/session' }, sockPath), /hidden/i);
+    await assert.rejects(() => sessionCall('ctx_put', { slot: 'notes/new', body: 'hi', tags: ['local-only'] }, sockPath), /local-only/i);
+    await assert.rejects(() => sessionCall('handoff_create', { title: 't', ctx_slots: ['chat/sync/v1/initial/head'] }, sockPath), /hidden/i);
+  } finally {
+    await srv.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

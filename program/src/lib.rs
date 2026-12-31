@@ -1090,7 +1090,7 @@ struct Note {
     payload: Sl,
 }
 const EMPTY_NOTE: Note = Note { seq: 0, created: 0, author: EMPTY, payload: EMPTY };
-static mut NOTES: [Note; 7] = [EMPTY_NOTE; 7];
+static mut NOTES: [Note; 16] = [EMPTY_NOTE; 16];
 fn notes_slice(cnt: usize) -> &'static [Note] {
     unsafe { slice::from_raw_parts(ptr::addr_of!(NOTES) as *const Note, cnt) }
 }
@@ -1099,11 +1099,24 @@ fn notes_mut(cnt: usize) -> &'static mut [Note] {
 }
 
 #[inline(never)]
+fn handoff_note_width(hid: u32) -> u32 {
+    k_pair(b'r', hid, 0);
+    let mut ok_k = false;
+    let raw = k_get_sl(&mut ok_k);
+    if ok_k && sl_len(raw) >= 2 {
+        let rp = sl_ptr(raw);
+        let cnt = unsafe { u16::from_le_bytes([*rp, *rp.add(1)]) } as u32;
+        if cnt > NOTE_BUCKET { return 16; }
+    }
+    NOTE_BUCKET
+}
+
+#[inline(never)]
 fn load_notes_bucket(hid: u32, bucket: u32) -> i32 {
     k_pair(b'r', hid, bucket);
     if !r_kv() { return 0; }
     let n = r_u16() as usize;
-    if !r_ok() || n > (NOTE_BUCKET as usize) { err(62); return -1; }
+    if !r_ok() || n > 16 { err(62); return -1; }
     for it in notes_mut(n).iter_mut() {
         *it = Note { seq: r_u32(), created: r_u64(), author: r_bs(), payload: r_bs() };
         if !r_ok() { err(62); return -1; }
@@ -1113,7 +1126,8 @@ fn load_notes_bucket(hid: u32, bucket: u32) -> i32 {
 
 #[inline(never)]
 fn append_handoff_note_inner(hid: u32, seq: u32, ep: u64, author: Sl, payload: Sl) -> bool {
-    let bucket = (seq - 1) / NOTE_BUCKET;
+    let width = handoff_note_width(hid);
+    let bucket = (seq - 1) / width;
     k_pair(b'r', hid, bucket);
     let mut ok_k = false;
     let raw = k_get_sl(&mut ok_k);
@@ -1122,7 +1136,7 @@ fn append_handoff_note_inner(hid: u32, seq: u32, ep: u64, author: Sl, payload: S
         if rlen < 2 { err(62); return false; }
         let rp = sl_ptr(raw);
         let cnt = unsafe { u16::from_le_bytes([*rp, *rp.add(1)]) };
-        if cnt >= (NOTE_BUCKET as u16) { err(62); return false; }
+        if (cnt as u32) >= width { err(62); return false; }
         w_reset(rlen + 80 + sl_len(payload));
         w_u16(cnt + 1);
         w_s(sl_sub(raw, 2, rlen));
@@ -2099,11 +2113,12 @@ fn handle_query() {
             w_jk(c"notes".as_ptr()); w_u8(b'[');
             let mut next_off: u32 = 0;
             if total > 0 && offset < total {
+                let width = handoff_note_width(hid);
                 let first_seq = offset + 1;
                 let last_seq = offset.saturating_add(limit).min(total);
                 let mut first = true; let mut emitted: u32 = 0;
-                let mut b = (first_seq - 1) / NOTE_BUCKET;
-                let b_end = (last_seq - 1) / NOTE_BUCKET;
+                let mut b = (first_seq - 1) / width;
+                let b_end = (last_seq - 1) / width;
                 'outer: while b <= b_end {
                     let cnt = load_notes_bucket(hid, b);
                     if cnt < 0 { break; }

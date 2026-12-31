@@ -54,7 +54,7 @@ const WASM_BYTES = fs.readFileSync(WASM_PATH);
 const WASM_MOD = new WebAssembly.Module(WASM_BYTES);
 
 globalThis.fetch = async () => { throw new Error('test fixture is offline'); };
-assert.equal(sha256Hex(WASM_BYTES), 'c3c01353032c62220442b9568aab51ebbfbe16a052869cc72816765d3fe67388');
+assert.equal(sha256Hex(WASM_BYTES), 'b9a40c865741e13373b56b8e043d2a00462557fbadb07715dea46123c0e13fdf');
 
 function encodeReq(method, params = []) {
   const mBuf = Buffer.from(method, 'utf8');

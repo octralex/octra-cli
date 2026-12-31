@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+
+const TEST_V060_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-v060-suite-'));
+process.env.OCTRA_HOME = TEST_V060_HOME;
+process.env.OCTRA_CLOUD_HOME = TEST_V060_HOME;
+process.on('exit', () => { try { fs.rmSync(TEST_V060_HOME, { recursive: true, force: true }); } catch {} });
 import {
   adapterAccessPolicy,
   checkDispatchAccess,

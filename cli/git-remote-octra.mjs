@@ -11,7 +11,7 @@ async function serve() {
   if (process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT) throw new Error('use a personal terminal for circle git');
   const session = await pingSession();
   if (!session?.unlocked) throw new Error('unlock this circle with octra unlock --no-shell');
-  if (session.session_protocol !== 2) throw new Error('run octra lock and reopen the patched CLI');
+  if (session.session_protocol !== 2) throw new Error('run octra lock and reopen octra');
   const owner_token = process.env.OCTRA_OWNER_TOKEN;
   if (!owner_token) throw new Error('Git requires an owner-authorized session. Use octra checkout in a personal terminal.');
   const run = req => withSaveProgress(report => sessionCall('workspace_record',

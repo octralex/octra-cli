@@ -111,7 +111,7 @@ async function main() {
   });
   assert.equal(addPeer.ok, true);
 
-  const peerClient = await AgentCloudClient.unlock({ rpcUrl: RPC_URL, circleId, wallet: peerWallet });
+  const peerClient = await AgentCloudClient.unlock({ rpcUrl: RPC_URL, circleId, wallet: peerWallet, ownerAddress: ownerWallet.address });
   const peerDecCtx = await peerClient.getContext('workspace/overview');
   assert.ok(peerDecCtx.body.includes('OCTRA-DEVNET-CLOUD-EP1-ALPHA'));
 
@@ -174,7 +174,7 @@ async function main() {
     () => peerClient.createHandoff({ title: 'should fail', body: 'revoked' }),
     /create_handoff failed/
   );
-  const peerAfter = await AgentCloudClient.unlock({ rpcUrl: RPC_URL, circleId, wallet: peerWallet });
+  const peerAfter = await AgentCloudClient.unlock({ rpcUrl: RPC_URL, circleId, wallet: peerWallet, ownerAddress: ownerWallet.address });
   await assert.rejects(() => peerAfter.getContext('workspace/overview'), /missing key for epoch 2/);
 
   const hf2 = await roamed.createHandoff({

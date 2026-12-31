@@ -41,7 +41,7 @@ import {
 import { markdownCommand, runRecordCommand } from '../lib/records-command.mjs';
 import { workspaceOperation } from '../lib/workspace-ops.mjs';
 import { resumeSummaryFields, summarizeResumeWork } from '../lib/resume.mjs';
-import { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
+import { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, formatCrontabLine, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
 import { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from '../lib/rpc.mjs';
 import {
   activeSocketPath,
@@ -120,8 +120,17 @@ async function confirmReview(request) {
 
 async function resolvePassword(opts, promptLabel = 'workspace password: ') {
   if (typeof opts.password === 'string' && opts.password) return opts.password;
-  if (process.env.OCTRA_PASSWORD) return process.env.OCTRA_PASSWORD;
-  if (process.env.OCTRA_CLOUD_PASSWORD) return process.env.OCTRA_CLOUD_PASSWORD;
+  if (process.env.OCTRA_PASSWORD) {
+    const pw = process.env.OCTRA_PASSWORD;
+    delete process.env.OCTRA_PASSWORD;
+    delete process.env.OCTRA_CLOUD_PASSWORD;
+    return pw;
+  }
+  if (process.env.OCTRA_CLOUD_PASSWORD) {
+    const pw = process.env.OCTRA_CLOUD_PASSWORD;
+    delete process.env.OCTRA_CLOUD_PASSWORD;
+    return pw;
+  }
   return promptPassword(promptLabel);
 }
 
@@ -196,7 +205,24 @@ async function main() {
   const { opts, pos, passthrough } = parseArgs(process.argv.slice(2));
   const cmd = pos[0];
   if (opts.yes !== undefined && opts.yes !== true) throw new Error('use --yes without a value to confirm');
+  const earlyAgent = Boolean(process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT || opts['as-agent']);
+  if (earlyAgent) {
+    const sub = String(pos[1] || '').trim().toLowerCase();
+    const blockedCmd = new Set([
+      'connect', 'disconnect', 'lock', 'init', 'deploy', 'join', 'unlock', 'recovery',
+      'exec', 'passwd', 'rotate-key', 'upgrade', 'set-read-only', 'rollover', 'reset-devices', 'chat'
+    ]);
+    const blockedSub =
+      (cmd === 'docs' && ((sub === 'circle' && Boolean(pos[2])) || ((sub === 'sync' || sub === 'refresh') && Boolean(opts.circle || opts.rpc)))) ||
+      (cmd === 'agent' && ['add', 'rm', 'remove', 'delete'].includes(sub)) ||
+      ((cmd === 'local' || cmd === 'model') && ['set', 'clear', 'unset', 'rm'].includes(sub)) ||
+      (cmd === 'cron' && ['add', 'rm', 'remove', 'delete', 'install'].includes(sub));
+    if (blockedCmd.has(cmd) || blockedSub) {
+      throw new Error(`command "${cmd}${sub ? ' ' + sub : ''}" requires the owner terminal`);
+    }
+  }
   const spending = cmd === 'withdraw' || (cmd === 'circle' && pos[1] === 'call') ||
+    (cmd === 'cron' && pos[1] === 'install') ||
     (cmd === 'wallet' && (pos[1] === 'approve' || (['send', 'sign'].includes(pos[1]) && !opts.propose)));
   if (spending && !opts.yes && !process.stdin.isTTY) throw new Error('non-interactive approval requires an explicit --yes');
   const forceRepl = Boolean(opts.repl || opts['no-tui']);
@@ -897,7 +923,10 @@ async function main() {
   const isAgentSubprocess = Boolean(process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT || opts['as-agent']);
   if (activeSock && activeSock.session_protocol !== 2) throw new Error('an older session is running. run octra lock and reopen octra');
   let ownerToken = isAgentSubprocess ? '' : process.env.OCTRA_OWNER_TOKEN || '';
-  const ownerOps = new Set(['lock', 'circle_view', 'circle_info', 'workspace_record', 'ctx_raw', 'member_list', 'member_add',
+  const ownerOps = new Set(['lock', 'circle_view', 'circle_info', 'workspace_record',
+    'ctx_list', 'ctx_get', 'ctx_put', 'ctx_raw',
+    'handoff_list', 'handoff_get', 'handoff_create', 'handoff_claim', 'handoff_note', 'handoff_status',
+    'intent_run', 'member_list', 'member_add',
     'profile_update', 'sync_keys', 'secret_list', 'secret_get', 'secret_put', 'wallet_create', 'wallet_import',
     'wallet_add_watch', 'wallet_approve', 'wallet_reject', 'compute_propose', 'withdraw', 'chat_clear', 'stealth_scan', 'encrypted_balance']);
   const session = async (op, params = {}, onProgress) => {
@@ -1320,6 +1349,19 @@ async function main() {
       return;
     }
     if (sub === 'install') {
+      const active = routines.filter(r => r.enabled);
+      const previewLines = active.map(r => formatCrontabLine(r, { cliPath: __file }));
+      if (!opts.yes) {
+        if (!process.stdin.isTTY) throw new Error('non-interactive crontab install requires an explicit --yes');
+        console.error('  crontab entries to install:');
+        for (const line of previewLines) console.error('    ' + line);
+        if (!previewLines.length) console.error('    (none - removes existing octra routine entries)');
+        const rl = createInterface({ input: process.stdin, output: process.stderr });
+        try {
+          const answer = (await rl.question('  type YES to install crontab or enter to cancel > ')).trim().toUpperCase();
+          if (answer !== 'YES') throw new Error('cancelled');
+        } finally { rl.close(); }
+      }
       const res = installLocalCrontab(routines, { cliPath: __file });
       printOut({ ok: true, ...res }, true);
       return;
@@ -1601,7 +1643,7 @@ async function main() {
         if (isAgentSubprocess || !process.stdin.isTTY || !process.stdout.isTTY || opts.raw || opts.json) {
           throw new Error('legacy recovery requires an interactive owner terminal');
         }
-        console.error('Legacy vault records used group keys and may be untrusted. Rotate the underlying credential.');
+        console.error('legacy vault format: inspect this entry and re-save it under the owner vault format.');
         const cli = await getUnlockedClient(opts);
         const rl = createInterface({ input: process.stdin, output: process.stderr });
         try {
@@ -2070,7 +2112,10 @@ async function main() {
 
   if (cmd === 'passwd') {
     const client = await getUnlockedClient(opts);
-    const nextPw = opts['new-password'] || process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || await promptPassword('new workspace password (12+ chars): ');
+    const envNewPw = process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || '';
+    delete process.env.OCTRA_NEW_PASSWORD;
+    delete process.env.OCTRA_CLOUD_NEW_PASSWORD;
+    const nextPw = opts['new-password'] || envNewPw || await promptPassword('new workspace password (12+ chars): ');
     const res = await client.changePassword(nextPw);
     if (res?.vault_v2) updateWorkspaceVault(client.circleId, res.vault_v2);
     printOut(res, true);
@@ -2079,7 +2124,12 @@ async function main() {
 
   if (cmd === 'rotate-key') {
     const client = await getUnlockedClient(opts);
-    const res = await client.rotateKeyEpoch({ revokeAddr: opts.revoke || pos[1] || '' });
+    const envNewPw = process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || '';
+    delete process.env.OCTRA_NEW_PASSWORD;
+    delete process.env.OCTRA_CLOUD_NEW_PASSWORD;
+    const newPassword = opts['new-password'] || envNewPw || '';
+    const res = await client.rotateKeyEpoch({ revokeAddr: opts.revoke || pos[1] || '', newPassword });
+    if (res?.vault_v2) updateWorkspaceVault(client.circleId, res.vault_v2);
     printOut(res, true);
     return;
   }

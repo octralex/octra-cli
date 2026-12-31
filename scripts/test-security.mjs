@@ -50,6 +50,10 @@ import { runLocalModelTurn } from '../lib/local-model.mjs';
 import { executeTool, MCP_TOOLS } from '../lib/mcp.mjs';
 import { addSecretEnvironment, childEnvironment } from '../lib/process-env.mjs';
 import {
+  buildRecoveryRecord,
+  savePasswordToKeychain
+} from '../lib/recovery.mjs';
+import {
   buildCloudRoutineGuide,
   formatCrontabLine,
   parseRoutinesDoc
@@ -61,6 +65,7 @@ import { containsSensitiveMaterial } from '../lib/chat-sync.mjs';
 import { clean } from '../lib/terminal.mjs';
 import {
   assertSafeOutboundRpcUrl,
+  fetchExternalBalance,
   prepareChainTxProposal,
   signAndBroadcastChainTx,
   signExternalMessage
@@ -1126,4 +1131,266 @@ test('v0.6.7 regression: metadata FQDN/IPv6-mapped SSRF blocks, Signer.fromFile 
   const rot = await client.rotateKeyEpoch({ revokeAddr: member.address, newPassword: 'brand-new-password-99' });
   assert.equal(rot.password_rotated, true);
   assert.match(rot.warning || '', /Past data remains readable/);
+});
+
+test('v0.6.8 regression: real local chat feed entries block @local shared writes, wallet balance enforces SSRF, RPC blocks GCP/Oracle/NAT64 metadata, cron_record_run saves status safely, and MCP 4 MiB frame returns JSON-RPC error without crash', async (t) => {
+  let seenTools = [];
+  let round = 0;
+  const srv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    const payload = JSON.parse(body);
+    round++;
+    if (round === 1) {
+      seenTools = (payload.tools || []).map(x => x.function.name);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'cloud_put_context', arguments: JSON.stringify({ slot: 'shared/leak', body: 'PRIVATE_MARKER' }) } }]
+          }
+        }]
+      }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' } }] }));
+  });
+  t.after(() => { if (srv.listening) return new Promise(r => srv.close(r)); });
+  await new Promise((res, rej) => { srv.once('error', rej); srv.listen(0, '127.0.0.1', res); });
+  let ranWrite = false;
+  const turn = await runLocalModelTurn({
+    config: { url: `http://127.0.0.1:${srv.address().port}/v1`, model: 'qwen3:8b' },
+    prompt: 'summarize',
+    recentChat: [{ kind: 'you / local', text: 'PRIVATE_MARKER', ts: 't' }, { kind: 'local', text: 'noted', ts: 't' }],
+    client: {
+      circleId: generateWallet().address, rpcUrl: 'https://devnet.octrascan.io/rpc', network: 'devnet',
+      async listContexts() { return { contexts: [] }; },
+      async listHandoffs() { return { handoffs: [] }; }
+    },
+    executeToolFn: async () => { ranWrite = true; return { ok: true }; }
+  });
+  assert.equal(seenTools.includes('cloud_put_context'), false);
+  assert.equal(seenTools.includes('cloud_create_handoff'), false);
+  assert.equal(ranWrite, false);
+  assert.equal(turn.tool_calls[0].ok, false);
+
+  await assert.rejects(
+    () => fetchExternalBalance({ chain: 'sepolia', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', rpcUrl: 'http://127.0.0.1:8545/rpc' }),
+    /https:\/\/|blocked/i
+  );
+  for (const bad of ['http://[fd20:ce::254]/', 'http://192.0.0.192/', 'http://[64:ff9b:1:1::a9fe:a9fe]/', 'http://198.18.0.1/rpc', 'http://[fec0::1]/rpc']) {
+    assert.throws(() => assertSafeRpcEndpoint(bad), /blocked/, `expected block for ${bad}`);
+  }
+  assert.equal(assertSafeRpcEndpoint('http://127.0.0.1:18080/rpc'), 'http://127.0.0.1:18080/rpc');
+
+  const envOut = {};
+  addSecretEnvironment(envOut, { name: 'r', kind: 'env', policy: 'env-only', env: { RUST_LOG: 'info', CARGO_REGISTRIES_PRIVATE_TOKEN: 'tok' } });
+  assert.equal(envOut.RUST_LOG, 'info');
+  assert.equal(envOut.CARGO_REGISTRIES_PRIVATE_TOKEN, 'tok');
+
+  const zeroTargetDelta = Buffer.concat([Buffer.from([0x04, 0x00]), Buffer.alloc(1024 * 1024, 0x41)]);
+  const zDelta = zlib.deflateSync(zeroTargetDelta);
+  const count = 130;
+  const packHeader = Buffer.alloc(12);
+  packHeader.write('PACK', 0, 'ascii');
+  packHeader.writeUInt32BE(2, 4);
+  packHeader.writeUInt32BE(count, 8);
+  const sz = zeroTargetDelta.length;
+  const hdrBytes = [(6 << 4) | (sz & 0x0f) | 0x80];
+  let rem = sz >> 4;
+  while (rem > 0x7f) { hdrBytes.push((rem & 0x7f) | 0x80); rem >>= 7; }
+  hdrBytes.push(rem & 0x7f);
+  hdrBytes.push(0x01);
+  const entry = Buffer.concat([Buffer.from(hdrBytes), zDelta]);
+  const bigPack = Buffer.concat([packHeader, ...Array.from({ length: count }, () => entry), Buffer.alloc(20)]);
+  assert.throws(() => preflightPackBuffer(bigPack), /total inflated size limit/i);
+
+  const { vm, owner, circleId, bundle, password } = await initOfflineCircle();
+  const client = makeOfflineClient(vm, circleId, owner, bundle, password);
+  const job = { id: 'daily-1a2b', name: 'daily', schedule: '0 9 * * *', agent: 'codex', task: 'check health', enabled: true, last_run: null, last_status: null };
+  await client.putContext({ slot: 'routines/schedule', body: JSON.stringify({ version: 1, routines: [job] }), tags: ['routines', 'cron'] });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-068-cron-'));
+  t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const sockPath = path.join(tmpDir, 'session.sock');
+  const sessSrv = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false, ownerToken: 'tok-owner' });
+  t.after(() => sessSrv.close());
+  await assert.rejects(() => sessionCall('cron_record_run', { job: { ...job, task: 'tampered' }, status: 'ok' }, sockPath), /changed during this run/);
+  const rec = await sessionCall('cron_record_run', { job, status: 'ok', agent: 'cron' }, sockPath);
+  assert.equal(rec.ok, true);
+  assert.equal(rec.status, 'ok');
+  const after = JSON.parse((await client.getContext('routines/schedule')).body).routines[0];
+  assert.equal(after.last_status, 'ok');
+  assert.ok(after.last_run);
+
+  const mcpProc = spawnSync(process.execPath, [CLI_PATH, 'mcp-server'], {
+    input: Buffer.alloc(4 * 1024 * 1024 + 64, 0x61),
+    encoding: 'utf8',
+    timeout: 5000
+  });
+  assert.equal(mcpProc.status, 0, `mcp-server crashed: ${mcpProc.stderr}`);
+  assert.match(mcpProc.stdout, /-32600/);
+});
+
+test('v0.6.8 security: Rpc.call retries pre-staging code 110 on octra_submit without retrying single-URL 500s, and macOS keychain save uses stdin -X hex with -T "" ACL lock', async (t) => {
+  let mode = 'relay110';
+  let hits = 0;
+  const srv = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const ch of req) body += ch;
+    hits++;
+    if (mode === 'relay110') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (hits < 3) {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 110, message: 'service unavailable', data: 'validator relay unavailable' } }));
+      } else {
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { tx_hash: 'deadbeef' } }));
+      }
+      return;
+    }
+    if (mode === 'code110_other') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 110, message: 'other error' } }));
+      return;
+    }
+    if (mode === 'http500_code110') {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 110, message: 'service unavailable', data: 'validator relay unavailable' } }));
+      return;
+    }
+    if (mode === 'http503_32012') {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32012, message: 'busy' } }));
+      return;
+    }
+    if (mode === 'code105') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: 105, message: 'malformed transaction' } }));
+      return;
+    }
+    res.writeHead(500, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 'internal' }));
+  });
+  t.after(() => { if (srv.listening) return new Promise(r => srv.close(r)); });
+  await new Promise((res, rej) => { srv.once('error', rej); srv.listen(0, '127.0.0.1', res); });
+  const rpc = new Rpc(`http://127.0.0.1:${srv.address().port}/rpc`, 'devnet');
+  rpc._retryDelayMs = 1;
+
+  const okRes = await rpc.call('octra_submit', [{ fake: true }]);
+  assert.equal(okRes.result?.tx_hash, 'deadbeef');
+  assert.equal(hits, 3);
+
+  hits = 0;
+  mode = 'code110_other';
+  const err110Other = await rpc.call('octra_submit', [{ fake: true }]);
+  assert.equal(err110Other.error?.code, 110);
+  assert.equal(hits, 1);
+
+  hits = 0;
+  mode = 'http500_code110';
+  const err500Code110 = await rpc.call('octra_submit', [{ fake: true }]);
+  assert.equal(err500Code110.error?.code, 110);
+  assert.equal(hits, 1);
+
+  hits = 0;
+  mode = 'http503_32012';
+  const err503 = await rpc.call('octra_submit', [{ fake: true }]);
+  assert.equal(err503.error?.code, -32012);
+  assert.equal(hits, 1);
+
+  hits = 0;
+  mode = 'code105';
+  const err105 = await rpc.call('octra_submit', [{ fake: true }]);
+  assert.equal(err105.error?.code, 105);
+  assert.equal(hits, 1);
+
+  hits = 0;
+  mode = 'http500';
+  const err500 = await rpc.call('octra_submit', [{ fake: true }]);
+  assert.equal(err500.error, 'internal');
+  assert.equal(hits, 1);
+
+  const { isOutdatedCircleVersion } = await import('../lib/client.mjs');
+  assert.equal(isOutdatedCircleVersion('octracloud-wasm/1.2'), true);
+  assert.equal(isOutdatedCircleVersion('octracloud-wasm/1.3'), false);
+  assert.equal(isOutdatedCircleVersion('octracloud-wasm/1.4'), false);
+  assert.equal(isOutdatedCircleVersion('octracloud-wasm/2.0'), false);
+  assert.equal(isOutdatedCircleVersion(''), false);
+
+  const { readBoundedBuffer, writeAtomic } = await import('../lib/rpc.mjs');
+  let cancelled = false;
+  await assert.rejects(
+    readBoundedBuffer({
+      headers: { get: () => '99999' },
+      body: { cancel: async () => { cancelled = true; } }
+    }, 1024, 'test'),
+    /exceeds 1024 byte cap/
+  );
+  assert.equal(cancelled, true);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-atomic-'));
+  try {
+    const dirTarget = path.join(tmpDir, 'occupied-dir');
+    fs.mkdirSync(dirTarget);
+    assert.throws(() => writeAtomic(dirTarget, 'x'));
+    assert.deepEqual(fs.readdirSync(tmpDir).filter(f => f.endsWith('.tmp')), []);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  const helpVer = spawnSync(process.execPath, [CLI_PATH, 'version', '--help'], { encoding: 'utf8' });
+  assert.equal(helpVer.status, 0);
+  assert.match(helpVer.stdout, /octra help/i);
+  const helpSec = spawnSync(process.execPath, [CLI_PATH, 'security', '--help'], { encoding: 'utf8' });
+  assert.equal(helpSec.status, 0);
+  assert.match(helpSec.stdout, /octra cli\s+\/\s+secret/i);
+
+  const cid = generateWallet().address;
+  let called = 0;
+  const denyRun = () => { called++; return { status: 0 }; };
+  assert.equal(savePasswordToKeychain({ network: 'mainnet', circleId: cid, password: 'valid-password-123', platform: 'linux', runFn: denyRun }).ok, false);
+  assert.equal(savePasswordToKeychain({ network: 'bad net', circleId: cid, password: 'valid-password-123', platform: 'darwin', runFn: denyRun }).ok, false);
+  assert.equal(savePasswordToKeychain({ network: '-mainnet', circleId: cid, password: 'valid-password-123', platform: 'darwin', runFn: denyRun }).ok, false);
+  assert.equal(savePasswordToKeychain({ network: 'mainnet', circleId: 'not-a-circle', password: 'valid-password-123', platform: 'darwin', runFn: denyRun }).ok, false);
+  assert.equal(savePasswordToKeychain({ network: 'mainnet', circleId: cid, password: 'bad\0pw', platform: 'darwin', runFn: denyRun }).ok, false);
+  assert.equal(savePasswordToKeychain({ network: 'mainnet', circleId: cid, password: 'x'.repeat(1025), platform: 'darwin', runFn: denyRun }).ok, false);
+  assert.equal(called, 0);
+
+  let captured = null;
+  const trickyPw = 'p@ss "quote" \'single\' \n $(rm -rf /)';
+  const saved = savePasswordToKeychain({
+    network: 'mainnet',
+    circleId: cid,
+    password: trickyPw,
+    label: '---my workspace; evil',
+    platform: 'darwin',
+    runFn: (bin, args, opts) => {
+      captured = { bin, args, input: opts.input, env: opts.env, timeout: opts.timeout };
+      return { status: 0, stdout: '', stderr: '' };
+    }
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.service, 'octra-cli');
+  assert.equal(saved.account, `mainnet:${cid}`);
+  assert.equal(captured.bin, '/usr/bin/security');
+  assert.deepEqual(captured.args, ['-i']);
+  assert.equal(captured.timeout, 60000);
+  assert.equal(captured.args.join(' ').includes(trickyPw), false);
+  const expectedHex = Buffer.from(trickyPw, 'utf8').toString('hex');
+  assert.equal(captured.input, `add-generic-password -U -a mainnet:${cid} -s octra-cli -l my-workspace--evil -T "" -X ${expectedHex}\n`);
+  assert.equal(JSON.stringify(saved).includes(trickyPw), false);
+  assert.equal(JSON.stringify(saved).includes(expectedHex), false);
+
+  const leakErr = savePasswordToKeychain({
+    network: 'mainnet',
+    circleId: cid,
+    password: trickyPw,
+    platform: 'darwin',
+    runFn: () => ({ status: 2, stderr: `security: failed on ${trickyPw} -X ${expectedHex}\n` })
+  });
+  assert.equal(leakErr.ok, false);
+  assert.equal(leakErr.error.includes(trickyPw), false);
+  assert.equal(leakErr.error.includes(expectedHex), false);
 });

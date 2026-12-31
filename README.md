@@ -114,9 +114,9 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | Tab, Shift+Tab, Left/Right (empty prompt) or 1 to 7 | Move between home, wallets, agents, handoffs, memory, secrets and approvals |
 | Up/Down on the desktop | With an empty prompt, select an agent from the fixed list. Use Alt/Shift+Up/Down while drafting |
 | Up/Down in expanded chat | Recall earlier prompts when history is available. In a suggestion list, choose an entry |
-| Drag to select | Copy visible text with Cmd+C on Mac or your terminal’s copy shortcut (often Ctrl+Shift+C). Ctrl+C quits Octra |
+| Copy text | Hold Option+drag (Shift+drag on Linux) or press Ctrl+T to select text, then Cmd+C. Or run `/copy` (`/copy all`) for the clipboard. Ctrl+C quits Octra |
 | Ctrl+O | Expand chat to select several lines without the side panels. Press again to restore the desktop and draft |
-| Ctrl+T | Toggle between native text selection (default) and mouse navigation for this session. Set `OCTRA_MOUSE=1` to start the workspace in mouse mode |
+| Ctrl+T | Toggle between mouse scroll/clicks (default) and plain drag-to-select for this session. Set `OCTRA_MOUSE=0` to start in selection mode |
 | Click in mouse mode | Open a tab or item, choose an agent, expand chat via its title or fill an empty prompt. Press Enter to submit |
 | Ctrl+K | Find a command, note, wallet, agent, handoff, secret name or request |
 | `/` | Browse alphabetical Octra commands (`/balances`, `/claim`, `/clear`, `/cron`, `/decrypt`, `/encrypt`, `/model`, `/send`, `/stealth`). Agents live only in `@` |
@@ -133,7 +133,8 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | `/make`, `4 handoffs` | Turn a selected reply into an encrypted handoff (`Open -> Claimed -> Agent reported done -> Reviewed by you`) |
 | `/resume`, `/decision` | View last decision, active job, claimer, and evidence; append durable decisions to `memory/decisions` |
 | `/dir [path]` | Grant read-only access to one folder for 1 turn by default, or detach back to Circle-only |
-| `/recovery` | Export or verify your versioned recovery file (`.octra.json`) separately from your password |
+| `/recovery` | Export or verify your versioned recovery file (`.octra.json`), or save Circle ID + password to macOS Keychain |
+| `/upgrade` | Check your Circle WASM version and upgrade to `octracloud-wasm/1.3` in place; migrate legacy vault records from 2 Wallets or 6 Secrets |
 | `/cron` | Save routines, check honest runner status, or export VPS / Cloud Routine instructions |
 | `3 agents` -> `n` (`add your own (advanced)`) | Register any custom CLI or OpenAI-compatible harness + copyable self-setup init prompt |
 | `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |

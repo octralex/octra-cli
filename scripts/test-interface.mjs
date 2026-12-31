@@ -227,7 +227,7 @@ test('intent selection honors native assets, exact networks, named signers and t
 test('wrong chain ID stops a prepared transfer and failed SPL reads stay distinct from empty balances', async t => {
   const address = '0x' + 'ab'.repeat(20);
   const target = '0x' + 'cd'.repeat(20);
-  const walletMeta = { address, chain: 'base' };
+  const walletMeta = { address, chain: 'base', rpc_url: 'https://offline.invalid' };
   let chain = '0x1', ok = 0;
   t.mock.method(globalThis, 'fetch', async (_, options) => {
     const { method } = JSON.parse(options.body);
@@ -242,11 +242,11 @@ test('wrong chain ID stops a prepared transfer and failed SPL reads stay distinc
   assert.equal(tx.amount_raw, '1');
   assert.equal(tx.amount, '0.000000000000000001');
   assert.match(reviewFields({ kind: 'tx', prepared: tx })[0][1], /0\.000000000000000001 ETH/);
-  const allInvalid = await fetchExternalTokens({ chain: 'base', address, tokenAddresses: [target] });
+  const allInvalid = await fetchExternalTokens({ chain: 'base', address, rpcUrl: 'https://offline.invalid', tokenAddresses: [target] });
   assert.equal(allInvalid.tokens[0].decimals, null);
   assert.equal(allInvalid.tokens[0].amount, null);
   assert.throws(() => formatDecimalUnits(1n, 256), /precision/);
-  const query = () => fetchExternalTokens({ chain: 'solana', address: '1'.repeat(32) });
+  const query = () => fetchExternalTokens({ chain: 'solana', address: '1'.repeat(32), rpcUrl: 'https://offline.invalid' });
   await assert.rejects(query(), /unavailable/);
   ok = 1;
   assert.equal((await query()).unavailable_programs.length, 1);
@@ -2019,5 +2019,230 @@ test('home desktop fills full terminal consistently with other tabs and wallets 
     const encRow = walletRows.find(r => r.includes('encrypted') && r.includes('0 OCT'));
     assert.ok(encRow, 'encrypted balance inline at ' + w + 'x' + h);
     assert.equal(pubRow.indexOf('38.24 OCT'), encRow.indexOf('0 OCT'), 'wallet values align on same column at ' + w + 'x' + h);
+  }
+});
+
+test('v0.6.8 mouse scrolling defaults on, ctrl+t hint flips, and /copy copies replies or full chat', async () => {
+  const { copyTextToClipboard } = await import('../lib/recovery.mjs');
+  assert.equal(copyTextToClipboard('').ok, false);
+  assert.equal(copyTextToClipboard('x'.repeat(300 * 1024), { maxBytes: 1024 }).ok, false);
+
+  const app = demoWorkspace();
+  app.mouse = true;
+  const t = theme({ NO_COLOR: '1' }, true, true);
+  const homeFooter = frame(app, t, 140, 30).map(plain).findLast(r => r.trim().length > 0) || '';
+  assert.match(homeFooter, /ctrl\+t select text/);
+
+  const copied = [];
+  const notices = [];
+  app.feed = [
+    { kind: 'you / codex', text: 'check balances' },
+    { kind: 'codex', text: 'line one\nline two' },
+    { kind: 'you / codex', text: 'thanks' }
+  ];
+  const actions = createActions(app, {
+    client: {},
+    feed() {},
+    open() {},
+    draw() {},
+    notify(msg) { notices.push(msg); },
+    copyText(val) { copied.push(val); return { ok: true, method: 'mock' }; }
+  });
+  await actions.submit('/copy');
+  assert.equal(copied.at(-1), 'line one\nline two');
+  assert.match(notices.at(-1), /copied last reply/);
+
+  await actions.submit('/copy all');
+  assert.match(copied.at(-1), /you \/ codex: check balances/);
+  assert.match(copied.at(-1), /codex: line one\nline two/);
+  assert.match(notices.at(-1), /copied 3 chat messages/);
+
+  app.feed = [{ kind: 'you / codex', text: 'only user prompt' }, { kind: 'error', text: 'rpc error' }];
+  await actions.submit('/copy');
+  assert.match(notices.at(-1), /no reply to copy/i);
+  assert.equal(copied.length, 2);
+});
+
+test('v0.6.8 in-TUI /upgrade checks WASM version, upgrades in place, and migrates locked legacy wallets without exposing keys', async () => {
+  const { generateWallet, createVaultV2 } = await import('../lib/crypto.mjs');
+  const { saveLocalConfig } = await import('../lib/session.mjs');
+  const ownerWallet = generateWallet();
+  const otherWallet = generateWallet();
+  const circleId = generateWallet().address;
+  const legacyKey = '0x' + '11'.repeat(32);
+  let curVersion = 'octracloud-wasm/1.2';
+  let upgradedCalls = 0;
+  let migratedPayload = null;
+  let lockedItems = [{ sid: 1, rev: 1, sec_tag: 'tag1', locked: true, name: '#1', kind: 'wallet', policy: 'locked', has_signer: false }];
+
+  const app = createWorkspace({
+    network: 'mainnet',
+    workspace: 'alex',
+    circleId,
+    privacyClass: 'public',
+    primary: { name: 'octra', chain: 'octra', address: ownerWallet.address, is_primary: true, has_signer: true }
+  });
+  app.status = {
+    circle_id: circleId,
+    address: ownerWallet.address,
+    balance: '9.5',
+    encrypted_status: 'zero',
+    meta: { owner: ownerWallet.address, version: curVersion, key_epoch: 1 }
+  };
+  app.wallets = [{ name: 'octra', chain: 'octra', address: ownerWallet.address, is_primary: true, has_signer: true }, ...lockedItems];
+  const t = theme({ NO_COLOR: '1' }, true, true);
+
+  app.tab = 'home';
+  const homeV12 = plain(frame(app, t, 140, 32).join('\n'));
+  assert.match(homeV12, /circle update ready · run \/upgrade/);
+
+  app.tab = 'wallets';
+  app.cursor.wallets = 1;
+  const lockedV12 = plain(frame(app, t, 120, 30).join('\n'));
+  assert.match(lockedV12, /locked \/ unverified/);
+  assert.match(lockedV12, /upgrade your circle with[\s\S]*\/upgrade/);
+
+  const confirmCalls = [];
+  const infoCalls = [];
+  const feedItems = [];
+  const notices = [];
+  let pickReply = 'migrate';
+  let askReply = '';
+
+  const mockClient = {
+    circleId,
+    network: 'mainnet',
+    rpcUrl: 'https://octra.network/rpc',
+    handle: 'owner',
+    signer: { address: ownerWallet.address },
+    rpc: { async resolveFee(_op, fb) { return String(fb); } },
+    primaryOctraWalletMeta() { return { name: 'octra', chain: 'octra', address: ownerWallet.address, is_primary: true, has_signer: true }; },
+    async getStatus() {
+      return {
+        circle_id: circleId,
+        address: ownerWallet.address,
+        balance: '9.0',
+        encrypted_status: 'zero',
+        meta: { owner: ownerWallet.address, version: curVersion, key_epoch: 1 }
+      };
+    },
+    async listContexts() { return { contexts: [] }; },
+    async listHandoffs() { return { handoffs: [] }; },
+    async listSecrets() { return { secrets: lockedItems }; },
+    async upgradeProgram() {
+      upgradedCalls++;
+      curVersion = 'octracloud-wasm/1.3';
+      return { ok: true, tx_hash: 'tx-up-13', epoch: 100 };
+    },
+    async recoverLegacySecret(sid) {
+      assert.equal(sid, 1);
+      return {
+        sid: 1, rev: 1, name: 'base-wallet', kind: 'wallet', policy: 'owner-only',
+        chain: 'base', address: '0x' + 'ab'.repeat(20), rpc_url: '', has_signer: true,
+        value: legacyKey, env: null, description: 'legacy base', tags: [], extra: null
+      };
+    },
+    async putSecret(payload) {
+      migratedPayload = payload;
+      lockedItems = [{
+        sid: 1, rev: 2, name: payload.name, kind: 'wallet', policy: payload.policy,
+        chain: payload.chain, address: payload.address, has_signer: true
+      }];
+      return { ok: true, sid: 1, rev: 2 };
+    }
+  };
+
+  let keychainCalls = [];
+  const actions = createActions(app, {
+    client: mockClient,
+    draw() {},
+    busy() {},
+    open(tab, id) { app.tab = tab; if (id) app.cursor[tab] = Math.max(0, app[tab].findIndex(x => x.name === id)); },
+    feed(kind, text) { feedItems.push({ kind, text }); },
+    notify(msg) { notices.push(msg); },
+    async pick(_title, items) { return items.find(i => i.value === pickReply)?.value || items[0]?.value; },
+    async ask() { return askReply; },
+    async confirm(title, rows) { confirmCalls.push({ title, rows }); return true; },
+    async info(title, body, rows) { infoCalls.push({ title, body, rows }); },
+    saveKeychain(args) { keychainCalls.push(args); return { ok: true, service: 'octra-cli', account: `${args.network}:${args.circleId}`, label: args.label }; }
+  });
+
+  await actions.submit('/upgrade');
+  assert.equal(upgradedCalls, 1);
+  assert.equal(curVersion, 'octracloud-wasm/1.3');
+  assert.match(confirmCalls.at(-1).title, /upgrade circle program/);
+  assert.match(infoCalls.at(-1).body, /press enter on any locked legacy record/i);
+
+  await actions.submit('/upgrade');
+  assert.equal(upgradedCalls, 1);
+  assert.match(infoCalls.at(-1).title, /up to date/);
+
+  curVersion = 'octracloud-wasm/1.4';
+  await actions.submit('/upgrade');
+  assert.equal(upgradedCalls, 1);
+  assert.match(infoCalls.at(-1).title, /up to date/);
+  assert.match(infoCalls.at(-1).body, /octracloud-wasm\/1\.4/);
+
+  curVersion = '';
+  await actions.submit('/upgrade');
+  assert.equal(upgradedCalls, 1);
+  assert.match(infoCalls.at(-1).title, /version unknown/);
+
+  curVersion = 'octracloud-wasm/1.2';
+  const unconfirmedClient = {
+    ...mockClient,
+    async upgradeProgram() { return { ok: true, tx_hash: 'tx-pending-13', epoch: 101 }; }
+  };
+  const pendingInfos = [];
+  const pendingActions = createActions(app, {
+    client: unconfirmedClient, draw() {}, busy() {}, open() {}, feed() {}, notify() {},
+    async confirm() { return true; },
+    async info(title, body, rows) { pendingInfos.push({ title, body, rows }); }
+  });
+  await pendingActions.submit('/upgrade');
+  assert.match(pendingInfos.at(-1).title, /pending verification/i);
+  assert.match(JSON.stringify(pendingInfos.at(-1).rows), /tx-pending-13/);
+  curVersion = 'octracloud-wasm/1.3';
+  app.status.meta.version = curVersion;
+
+  app.tab = 'wallets';
+  app.cursor.wallets = 1;
+  pickReply = 'migrate';
+  await actions.activate();
+  assert.ok(migratedPayload);
+  assert.equal(migratedPayload.name, 'base-wallet');
+  assert.equal(migratedPayload.policy, 'owner-only');
+  assert.equal(migratedPayload.expectedRev, 1);
+  assert.equal(migratedPayload.value, legacyKey);
+  assert.equal(JSON.stringify(confirmCalls).includes(legacyKey), false);
+  assert.equal(JSON.stringify(feedItems).includes(legacyKey), false);
+  assert.equal(app.wallets.some(w => w.locked), false);
+  assert.match(notices.at(-1), /migrated base-wallet to owner vault/);
+
+  const nonOwnerClient = { ...mockClient, signer: { address: otherWallet.address } };
+  const nonOwnerActions = createActions(app, {
+    client: nonOwnerClient, draw() {}, busy() {}, open() {}, feed() {}, notify() {},
+    async pick() { return 'migrate'; }, async confirm() { return true; }, async info() {}
+  });
+  await assert.rejects(() => nonOwnerActions.submit('/upgrade'), /only the circle owner/i);
+
+  if (process.platform === 'darwin') {
+    const pw = 'correct-horse-battery-staple';
+    saveLocalConfig({ network: 'mainnet', circle_id: circleId, owner: ownerWallet.address });
+    pickReply = 'keychain';
+    askReply = pw;
+    await assert.rejects(() => actions.submit('/recovery'), /could not verify password/i);
+    assert.equal(keychainCalls.length, 0);
+
+    const vaultV2 = createVaultV2(ownerWallet, pw);
+    saveLocalConfig({ network: 'mainnet', circle_id: circleId, vault_v2: vaultV2, owner: ownerWallet.address });
+    askReply = 'wrong-password-12345';
+    await assert.rejects(() => actions.submit('/recovery'), /did not unlock/i);
+    assert.equal(keychainCalls.length, 0);
+    askReply = pw;
+    await actions.submit('/recovery');
+    assert.equal(keychainCalls.length, 1);
+    assert.equal(keychainCalls[0].circleId, circleId);
+    assert.equal(keychainCalls[0].password, pw);
   }
 });

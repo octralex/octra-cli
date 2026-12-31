@@ -849,7 +849,6 @@ test('local-only isolation keeps private notes, private handoffs, and local chat
     await assert.rejects(executeTool('cloud_add_handoff_note', { hid: 2, agent: 'codex', body: 'hi' }, { callerScope: 'cloud', sockPath }), /local-only/);
     await assert.rejects(executeTool('cloud_complete_handoff', { hid: 2, agent: 'codex', summary: 'done' }, { callerScope: 'cloud', sockPath }), /local-only/);
 
-    // A transport label alone cannot authorize access to local-only records.
     const scope = { callerScope: 'local', defaultAgent: 'local', sockPath };
     assert.equal((await executeTool('cloud_list_contexts', {}, scope)).contexts.length, 1);
     await assert.rejects(executeTool('cloud_get_context', { slot: 'private/vault-plan' }, scope), /local-only/);
@@ -1156,17 +1155,17 @@ test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx histor
   const { port } = mockRpc.address();
   const rpcUrl = `http://127.0.0.1:${port}`;
   try {
-    const ens = await resolveEnsName('vitalik.eth', { rpcUrl });
+    const ens = await resolveEnsName('vitalik.eth', { rpcUrl, allowLocalRpc: true });
     assert.equal(ens.address, '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045');
     assert.equal(ens.resolved_from, 'ens');
-    await assert.rejects(resolveEnsName('missing.eth', { rpcUrl }), /no resolver/);
-    await assert.rejects(resolveEnsName('offchain.eth', { rpcUrl }), /CCIP-read/);
+    await assert.rejects(resolveEnsName('missing.eth', { rpcUrl, allowLocalRpc: true }), /no resolver/);
+    await assert.rejects(resolveEnsName('offchain.eth', { rpcUrl, allowLocalRpc: true }), /CCIP-read/);
 
-    const sns = await resolveSnsName('toly.sol', { rpcUrl });
+    const sns = await resolveSnsName('toly.sol', { rpcUrl, allowLocalRpc: true });
     assert.equal(sns.address, '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY');
     assert.equal(sns.resolved_from, 'sns');
-    await assert.rejects(resolveSnsName('wrapped.sol', { rpcUrl }), /tokenized|PDA/);
-    await assert.rejects(resolveSnsName('nobody12345.sol', { rpcUrl }), /not found/);
+    await assert.rejects(resolveSnsName('wrapped.sol', { rpcUrl, allowLocalRpc: true }), /tokenized|PDA/);
+    await assert.rejects(resolveSnsName('nobody12345.sol', { rpcUrl, allowLocalRpc: true }), /not found/);
 
     const octAddr = generateWallet().address;
     const octHist = await fetchExternalTxHistory({ chain: 'octra-devnet', address: octAddr, rpcUrl, limit: 5 });
@@ -1175,16 +1174,16 @@ test('ENS (.eth), SNS (.sol), recipient syntax guards, and multi-chain tx histor
     assert.equal(octHist.transactions[0].direction, 'out');
     assert.equal(octHist.transactions[0].amount, '1.25');
 
-    const solHist = await fetchExternalTxHistory({ chain: 'solana', address: '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY', rpcUrl, limit: 5 });
+    const solHist = await fetchExternalTxHistory({ chain: 'solana', address: '86xCnPeV69n6t3DnyGvkKobf9FdN2H9oiVDdaMpo2MMY', rpcUrl, limit: 5, allowLocalRpc: true });
     assert.equal(solHist.transactions.length, 1);
     assert.equal(solHist.transactions[0].status, 'finalized');
 
-    const btcHist = await fetchExternalTxHistory({ chain: 'btc', address: '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa', rpcUrl: `${rpcUrl}/btc`, limit: 5 });
+    const btcHist = await fetchExternalTxHistory({ chain: 'btc', address: '1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa', rpcUrl: `${rpcUrl}/btc`, limit: 5, allowLocalRpc: true });
     assert.equal(btcHist.transactions.length, 1);
     assert.equal(btcHist.transactions[0].direction, 'in');
     assert.equal(btcHist.transactions[0].amount, '0.0025');
 
-    const baseHist = await fetchExternalTxHistory({ chain: 'base', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', rpcUrl, limit: 5, etherscanApiKey: '' });
+    const baseHist = await fetchExternalTxHistory({ chain: 'base', address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045', rpcUrl, limit: 5, etherscanApiKey: '', allowLocalRpc: true });
     assert.equal(baseHist.source, 'rpc_nonce_only');
     assert.equal(baseHist.nonce, 7);
     assert.match(baseHist.explorer_url, /basescan\.org/);

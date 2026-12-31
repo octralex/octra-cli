@@ -1,72 +1,21 @@
 #!/usr/bin/env node
 import crypto from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
-import { agentRows, outputFor, printReview, showHelp, showTable } from '../lib/cli-output.mjs';
-import { clean, withSaveProgress } from '../lib/terminal.mjs';
-import { parseEnvValues } from '../lib/workspace.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeFolderGrant } from '../lib/access.mjs';
-import { AGENT_IDS, agentDisplayName, connectAgent, inspectAllAgentsAsync, launchAgent, resolveAgentId, unwireAgentIntegration } from '../lib/agents.mjs';
-import { AgentCloudClient, isChatSyncSlot, LOCAL_ONLY_TAG } from '../lib/client.mjs';
-import {
-  clearChatSyncLocalFiles,
-  createChatSyncEngine,
-  DEFAULT_CHAT_SYNC_CAP_OU,
-  loadChatSyncPolicy,
-  markCliLocalClear,
-  saveChatSyncPolicy
-} from '../lib/chat-sync.mjs';
-import { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec } from '../lib/compute.mjs';
-import { CIRCLE_RE, generateWallet } from '../lib/crypto.mjs';
-import { buildCustomAgentInitPrompt, inspectCustomAgent, loadCustomAgents, removeCustomAgent, saveCustomAgent } from '../lib/custom-agents.mjs';
-import { executeIntent, findWallet, signatureReview, tryParseIntent } from '../lib/intents.mjs';
-import { localTaskOptions, parseLocalModelConfig, probeLocalRuntimes, runLocalModelTurn, validateLocalModelConfig } from '../lib/local-model.mjs';
-import { startMcpServer } from '../lib/mcp.mjs';
-import { getAgentModel, PROVIDER_MODELS, saveAgentModel } from '../lib/models.mjs';
 import { NETWORKS, resolveNetwork } from '../lib/networks.mjs';
-import { pvacRequirementMessage } from '../lib/octra-privacy.mjs';
-import { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } from '../lib/playbook.mjs';
-import { getDocsCacheStatus, listCachedDocs, queryDocsCache, syncOctraDocs } from '../lib/docs-sync.mjs';
-import { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS } from '../lib/octra-docs.mjs';
-import {
-  buildRecoveryRecord,
-  defaultRecoveryPath,
-  readRecoveryFile,
-  verifyRecoveryRestore,
-  writeRecoveryFile
-} from '../lib/recovery.mjs';
-import { markdownCommand, runRecordCommand } from '../lib/records-command.mjs';
-import { workspaceOperation } from '../lib/workspace-ops.mjs';
-import { resumeSummaryFields, summarizeResumeWork } from '../lib/resume.mjs';
-import { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, formatCrontabLine, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } from '../lib/routines.mjs';
-import { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } from '../lib/rpc.mjs';
-import {
-  activeSocketPath,
-  ownerSessionToken,
-  clearChatHistory,
-  syncChatReset,
-  getDefaultSock,
-  legacySocketPath,
-  loadHandoffReviews,
-  loadLocalConfig,
-  pingSession,
-  runSessionDaemonFromStdin,
-  saveLocalConfig,
-  saveWorkspaceConfig,
-  sessionCall,
-  updateWorkspaceVault
-} from '../lib/session.mjs';
 import { addSecretEnvironment, childEnvironment } from '../lib/process-env.mjs';
-import { promptUnlock, promptPassword, startInlineSpinner, startInteractiveShell } from '../lib/tui.mjs';
-import { explorerAddressUrl, normalizeChain } from '../lib/wallets.mjs';
-import { printPrivacyBriefing, runSetupWizard, seedStarterContexts, verifyRpcNetwork } from '../lib/wizard.mjs';
 
 const __file = fileURLToPath(import.meta.url);
 const ROOT = path.resolve(path.dirname(__file), '..');
 const DEFAULT_WASM = path.join(ROOT, 'dist', 'agent-cloud.wasm');
+const mods = Object.create(null);
+const load = (name) => (mods[name] ??= import(`../lib/${name}.mjs`));
+const readVersion = () => {
+  try { return fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; }
+};
 
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
@@ -108,6 +57,7 @@ function parseArgs(argv) {
 }
 
 async function confirmReview(request) {
+  const { printReview } = await load('cli-output');
   printReview(request);
   if (!process.stdin.isTTY) throw new Error('non-interactive approval requires an explicit --yes');
   const rl = createInterface({ input: process.stdin, output: process.stderr });
@@ -131,6 +81,7 @@ async function resolvePassword(opts, promptLabel = 'workspace password: ') {
     delete process.env.OCTRA_CLOUD_PASSWORD;
     return pw;
   }
+  const { promptPassword } = await load('portal');
   return promptPassword(promptLabel);
 }
 
@@ -147,7 +98,8 @@ function loadWalletOpt(opts) {
   return raw;
 }
 
-function resolveTarget(opts) {
+async function resolveTarget(opts) {
+  const { loadLocalConfig } = await load('session');
   const cfg = loadLocalConfig();
   let netName = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
   let rpcUrl = opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '';
@@ -167,7 +119,8 @@ function resolveTarget(opts) {
 }
 
 async function getUnlockedClient(opts) {
-  const { cfg, rpcUrl, network, circleId, handle } = resolveTarget(opts);
+  const [{ CIRCLE_RE }, { AgentCloudClient }] = await Promise.all([load('crypto'), load('client')]);
+  const { cfg, rpcUrl, network, circleId, handle } = await resolveTarget(opts);
   if (!CIRCLE_RE.test(circleId)) {
     throw new Error('no circle configured (run "octra init" or "octra join --circle <oct...>")');
   }
@@ -178,11 +131,13 @@ async function getUnlockedClient(opts) {
   return AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle, ownerAddress });
 }
 
-async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSock(), ownerToken = '') {
-  const existing = await pingSession(sockPath);
+async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = '', ownerToken = '') {
+  const { getDefaultSock, ownerSessionToken, pingSession, sessionCall } = await load('session');
+  const sock = sockPath || getDefaultSock();
+  const existing = await pingSession(sock);
   if (existing) {
     const auth = existing.session_protocol === 2 ? { owner_token: ownerSessionToken(client, existing), session_id: existing.session_id } : {};
-    await sessionCall('lock', auth, sockPath, 3000);
+    await sessionCall('lock', auth, sock, 3000);
     await new Promise((r) => setTimeout(r, 150));
   }
   const daemonEnv = childEnvironment();
@@ -192,7 +147,7 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSoc
     stdio: ['pipe', 'ignore', 'ignore']
   });
   const payload = JSON.stringify({
-    sockPath,
+    sockPath: sock,
     ttlSec: Number(ttlSec || 1800),
     ownerToken: String(ownerToken || ''),
     session: client.exportSessionState()
@@ -202,11 +157,56 @@ async function spawnUnlockDaemon(client, ttlSec = 1800, sockPath = getDefaultSoc
 
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 100));
-    const p = await pingSession(sockPath);
+    const p = await pingSession(sock);
     if (p?.session_protocol === 2 && p.session_id !== existing?.session_id && p.circle_id === client.circleId &&
         p.address === client.signer.address && p.rpc_url === client.rpcUrl) return p;
   }
   throw new Error('failed to start local unlock session daemon');
+}
+
+async function launchTui(opts, { client, version, network, workspace = '', privacyClass = '', cfg = null, ownerToken = '', forceRepl = false }) {
+  const [{ startInteractiveShell }, { parseComputeModelConfig }, { parseLocalModelConfig }] = await Promise.all([
+    load('tui'), load('compute'), load('local-model')
+  ]);
+  const c = cfg || (await load('session')).loadLocalConfig();
+  return startInteractiveShell({
+    client,
+    cloudCliPath: __file,
+    wasmPath: opts.wasm || DEFAULT_WASM,
+    version,
+    network: network || client.network,
+    workspace: workspace || (c.circle_id === client.circleId ? c.cloud_name : '') || '',
+    privacyClass: privacyClass || client.privacyClass || (c.circle_id === client.circleId ? c.privacy_class || '' : ''),
+    computeModel: parseComputeModelConfig(c.compute_model),
+    localModel: parseLocalModelConfig(c.local_model),
+    ownerToken,
+    forceRepl
+  });
+}
+
+async function runWizardAndShell(opts, { forceRepl, requireTty = true }) {
+  const v = readVersion();
+  const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
+  const ownerToken = (!opts['no-shell'] && process.stdin.isTTY) ? crypto.randomBytes(24).toString('hex') : '';
+  const [{ runSetupWizard }, { getDefaultSock }] = await Promise.all([load('wizard'), load('session')]);
+  const client = await runSetupWizard({
+    cloudCliPath: __file,
+    wasmPath: opts.wasm || DEFAULT_WASM,
+    presetNetwork: presetNet,
+    privacyClass: opts.privacy || '',
+    privacyExplicit: Boolean(opts.privacy),
+    forceRepl,
+    presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
+    spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
+    version: v
+  });
+  if (!client) {
+    const { startInteractiveShell } = await load('tui');
+    return startInteractiveShell({ demo: true, forceRepl, version: v });
+  }
+  if (!opts['no-shell'] && (!requireTty || process.stdin.isTTY)) {
+    await launchTui(opts, { client, version: v, network: client.network, ownerToken, forceRepl });
+  }
 }
 
 async function main() {
@@ -234,27 +234,28 @@ async function main() {
     (cmd === 'wallet' && (pos[1] === 'approve' || (['send', 'sign'].includes(pos[1]) && !opts.propose)));
   if (spending && !opts.yes && !process.stdin.isTTY) throw new Error('non-interactive approval requires an explicit --yes');
   const forceRepl = Boolean(opts.repl || opts['no-tui']);
-  const printOut = outputFor(cmd, opts);
 
   if (cmd === '_daemon') {
+    const { runSessionDaemonFromStdin } = await load('session');
     await runSessionDaemonFromStdin();
     return;
   }
   if (cmd === 'mcp-server') {
+    const { startMcpServer } = await load('mcp');
     startMcpServer();
     return;
   }
   if (cmd === 'help' || opts.help || opts.h) {
-    showHelp(cmd === 'help' ? pos[1] : cmd, fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim());
+    const { showHelp } = await load('cli-output');
+    showHelp(cmd === 'help' ? pos[1] : cmd, readVersion());
     return;
   }
   if (cmd === 'version' || opts.version || opts.v) {
-    const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    console.log(`octra ${v}`);
+    console.log(`octra ${readVersion()}`);
     return;
   }
   if (cmd === 'security') {
-    const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+    const version = readVersion();
     const steps = [
       'Review the network, wallet, recipient, amount and data before approving a request.',
       'Run octra lock on each device to close its local session and clear pending approvals.',
@@ -263,18 +264,36 @@ async function main() {
       'Updating the CLI leaves deployed Circle programs and historical records unchanged.',
       'Only the original owner can request a legacy entry in a private terminal with octra secret get <name-or-id> --legacy-recovery.'
     ];
-    if (opts.json) printOut({ version, session_protocol: 2, steps }, true);
+    if (opts.json) console.log(JSON.stringify({ version, session_protocol: 2, steps }, null, 2));
     else console.log(['octra ' + version + ' / security and recovery', '', ...steps.map((line, i) => (i + 1) + '. ' + line)].join('\n'));
     return;
   }
-  const prepared = markdownCommand(pos, opts);
-  if (prepared?.preview) return;
   if (cmd === 'demo' || opts.demo) {
-    const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    await startInteractiveShell({ demo: true, showChat: Boolean(opts.chat), forceRepl, version });
+    const { startInteractiveShell } = await load('tui');
+    await startInteractiveShell({ demo: true, showChat: Boolean(opts.chat), forceRepl, version: readVersion() });
     return;
   }
+  if (cmd === 'privacy') {
+    const { printPrivacyBriefing } = await load('wizard');
+    printPrivacyBriefing({ version: readVersion() });
+    return;
+  }
+  if (cmd === 'init' || cmd === 'setup') {
+    await runWizardAndShell(opts, { forceRepl, requireTty: true });
+    return;
+  }
+
+  const { agentRows, outputFor, showTable } = await load('cli-output');
+  const printOut = outputFor(cmd, opts);
+  const prepared = (['handoff', 'hf'].includes(cmd) && ['preview', 'import'].includes(pos[1]))
+    ? (await load('records-command')).markdownCommand(pos, opts)
+    : null;
+  if (prepared?.preview) return;
+
   if (cmd === 'docs') {
+    const [{ getDocsCacheStatus, listCachedDocs, queryDocsCache, syncOctraDocs }, { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS }, { loadLocalConfig, saveLocalConfig }, { CIRCLE_RE }] = await Promise.all([
+      load('docs-sync'), load('octra-docs'), load('session'), load('crypto')
+    ]);
     const sub = String(pos[1] || '').trim().toLowerCase();
     const netId = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || 'mainnet'));
     if (sub === 'sync' || sub === 'refresh') {
@@ -358,41 +377,8 @@ async function main() {
     else console.log(text);
     return;
   }
-  if (cmd === 'privacy') {
-    const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    printPrivacyBriefing({ version: v });
-    return;
-  }
-  if (cmd === 'init' || cmd === 'setup') {
-    const v = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
-    const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
-    const ownerToken = (!opts['no-shell'] && process.stdin.isTTY) ? crypto.randomBytes(24).toString('hex') : '';
-    const client = await runSetupWizard({
-      cloudCliPath: __file,
-      wasmPath: opts.wasm || DEFAULT_WASM,
-      presetNetwork: presetNet,
-      privacyClass: opts.privacy || '',
-      privacyExplicit: Boolean(opts.privacy),
-      forceRepl,
-      presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
-      spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
-      version: v
-    });
-    if (!client) return startInteractiveShell({ demo: true, forceRepl, version: v });
-    if (!opts['no-shell'] && process.stdin.isTTY) {
-      const cfgNow = loadLocalConfig();
-      await startInteractiveShell({
-        client, cloudCliPath: __file, version: v, network: client.network, workspace: cfgNow.cloud_name,
-        privacyClass: client.privacyClass || cfgNow.privacy_class || '',
-        computeModel: parseComputeModelConfig(cfgNow.compute_model),
-        localModel: parseLocalModelConfig(cfgNow.local_model),
-        ownerToken,
-        forceRepl
-      });
-    }
-    return;
-  }
   if (cmd === 'wallet-new') {
+    const { generateWallet } = await load('crypto');
     const w = generateWallet();
     if (opts.out) {
       fs.mkdirSync(path.dirname(path.resolve(opts.out)), { recursive: true, mode: 0o700 });
@@ -404,12 +390,14 @@ async function main() {
     return;
   }
   if (cmd === 'subs') {
+    const { inspectAllAgentsAsync } = await load('agents');
     const subs = await inspectAllAgentsAsync();
     if (opts.json) { printOut(subs, true); return; }
     showTable('agents', agentRows(subs));
     return;
   }
   if (cmd === 'connect') {
+    const { AGENT_IDS, agentDisplayName, connectAgent, resolveAgentId } = await load('agents');
     const targets = (!pos[1] || pos[1] === 'all') ? AGENT_IDS : [resolveAgentId(pos[1])];
     const results = [];
     for (const id of targets) {
@@ -425,12 +413,16 @@ async function main() {
     return;
   }
   if (cmd === 'disconnect') {
+    const { AGENT_IDS, resolveAgentId, unwireAgentIntegration } = await load('agents');
     const targets = (!pos[1] || pos[1] === 'all') ? AGENT_IDS : [resolveAgentId(pos[1])];
     const results = targets.map((id) => unwireAgentIntegration(id));
     printOut(results, true);
     return;
   }
   if (cmd === 'local') {
+    const [{ parseLocalModelConfig, probeLocalRuntimes, validateLocalModelConfig }, { loadLocalConfig, saveLocalConfig }] = await Promise.all([
+      load('local-model'), load('session')
+    ]);
     const sub = pos[1] || 'show';
     if (sub === 'detect' || sub === 'probe') {
       const found = await probeLocalRuntimes();
@@ -466,6 +458,7 @@ async function main() {
     throw new Error('usage: octra local <detect|show|set|clear> [--url http://127.0.0.1:11434/v1] [--model <name>] [--token-secret <secret>]');
   }
   if (cmd === 'agent') {
+    const { buildCustomAgentInitPrompt, inspectCustomAgent, loadCustomAgents, removeCustomAgent, saveCustomAgent } = await load('custom-agents');
     const sub = pos[1] || 'ls';
     if (sub === 'ls' || sub === 'list') {
       const custom = loadCustomAgents().map(inspectCustomAgent);
@@ -506,6 +499,9 @@ async function main() {
     throw new Error('usage: octra agent <ls|add|rm|init>');
   }
   if (cmd === 'model') {
+    const [{ AGENT_IDS, resolveAgentId }, { loadCustomAgents }, { getAgentModel, PROVIDER_MODELS, saveAgentModel }, { buildModelPromptParams, parseComputeModelConfig, validateComputeSpec }, { parseLocalModelConfig }, { CIRCLE_RE }, { loadLocalConfig, saveLocalConfig }] = await Promise.all([
+      load('agents'), load('custom-agents'), load('models'), load('compute'), load('local-model'), load('crypto'), load('session')
+    ]);
     const sub = pos[1] || 'show';
     const customList = loadCustomAgents();
     if (sub === 'show' || sub === 'get') {
@@ -576,6 +572,14 @@ async function main() {
     throw new Error(`unknown model subcommand: ${sub} (use show, set, or clear)`);
   }
 
+  const {
+    activeSocketPath, ownerSessionToken, clearChatHistory, syncChatReset, getDefaultSock,
+    legacySocketPath, loadHandoffReviews, loadLocalConfig, pingSession, saveLocalConfig,
+    saveWorkspaceConfig, sessionCall, updateWorkspaceVault
+  } = await load('session');
+  const { CIRCLE_RE } = await load('crypto');
+  const { normalizePrivacyClass, resolvePrivacyForNetwork, Rpc, Signer } = await load('rpc');
+
   if (cmd === 'lock') {
     const sock = activeSocketPath();
     const legacy = legacySocketPath();
@@ -593,13 +597,16 @@ async function main() {
   }
 
   if (cmd === 'deploy') {
+    const [{ AgentCloudClient }, { seedStarterContexts, verifyRpcNetwork }, { buildRecoveryRecord, writeRecoveryFile }, { promptPassword }] = await Promise.all([
+      load('client'), load('wizard'), load('recovery'), load('portal')
+    ]);
     const wallet = loadWalletOpt(opts);
     if (!wallet) throw new Error('--wallet <file.json> required to deploy (or run "octra init" for guided setup)');
-    const { network, rpcUrl, net } = resolveTarget(opts);
+    const { network, rpcUrl, net } = await resolveTarget(opts);
     const privacyClass = resolvePrivacyForNetwork(opts.privacy || '', network, { explicit: Boolean(opts.privacy) });
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const wasmPath = opts.wasm || DEFAULT_WASM;
-    const presetPassword = Boolean(opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD);
+    const presetPassword = Boolean((typeof opts.password === 'string' && opts.password) || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD);
     const password = await resolvePassword(opts, 'set new workspace password (12+ chars): ');
     if (!presetPassword && process.stdin.isTTY) {
       const confirm = await promptPassword('confirm workspace password: ');
@@ -670,6 +677,9 @@ async function main() {
   }
 
   if (cmd === 'join') {
+    const [{ AgentCloudClient }, { verifyRpcNetwork }, { readRecoveryFile, verifyRecoveryRestore }] = await Promise.all([
+      load('client'), load('wizard'), load('recovery')
+    ]);
     if (opts.recovery) {
       const recovery = readRecoveryFile(opts.recovery);
       const requestedNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
@@ -711,7 +721,7 @@ async function main() {
     }
     const circleId = opts.circle || pos[1];
     if (!CIRCLE_RE.test(circleId || '')) throw new Error('valid --circle <oct...> or --recovery <file.octra.json> required');
-    const { network, rpcUrl, net } = resolveTarget(opts);
+    const { network, rpcUrl, net } = await resolveTarget(opts);
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const handle = opts.handle || '';
     const wallet = loadWalletOpt(opts);
@@ -748,6 +758,9 @@ async function main() {
   }
 
   if (cmd === 'recovery') {
+    const [{ buildRecoveryRecord, defaultRecoveryPath, readRecoveryFile, verifyRecoveryRestore, writeRecoveryFile }, { verifyRpcNetwork }] = await Promise.all([
+      load('recovery'), load('wizard')
+    ]);
     const sub = pos[1] || 'export';
     if (sub === 'verify') {
       const filePath = pos[2] || opts.file || opts.recovery || '';
@@ -770,7 +783,7 @@ async function main() {
       return;
     }
     if (sub === 'export') {
-      const { cfg, network, rpcUrl, circleId, handle } = resolveTarget(opts);
+      const { cfg, network, circleId, handle } = await resolveTarget(opts);
       const client = await getUnlockedClient(opts);
       let vaultV2 = (cfg.circle_id === client.circleId && cfg.vault_v2) ? cfg.vault_v2 : '';
       if (!vaultV2) {
@@ -812,41 +825,16 @@ async function main() {
   }
 
   if (!cmd || cmd === 'shell') {
-    const { cfg, network, rpcUrl, net, circleId } = resolveTarget(opts);
-    const cliVer = (() => {
-      try { return fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim(); } catch { return ''; }
-    })();
+    const { cfg, network, rpcUrl, net, circleId } = await resolveTarget(opts);
+    const cliVer = readVersion();
     if (!CIRCLE_RE.test(circleId)) {
-      const presetNet = opts.mainnet ? 'mainnet' : (opts.devnet ? 'devnet' : (opts.network || ''));
-      const ownerToken = (!opts['no-shell'] && process.stdin.isTTY) ? crypto.randomBytes(24).toString('hex') : '';
-      const client = await runSetupWizard({
-        cloudCliPath: __file,
-        wasmPath: opts.wasm || DEFAULT_WASM,
-        presetNetwork: presetNet,
-        privacyClass: opts.privacy || '',
-        privacyExplicit: Boolean(opts.privacy),
-        forceRepl,
-        presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
-        spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
-        version: cliVer
-      });
-      if (!client) return startInteractiveShell({ demo: true, forceRepl, version: cliVer });
-      if (!opts['no-shell']) {
-        const cfgNow = loadLocalConfig();
-        await startInteractiveShell({
-          client, cloudCliPath: __file, version: cliVer, network: client.network, workspace: cfgNow.cloud_name,
-          privacyClass: client.privacyClass || cfgNow.privacy_class || '',
-          computeModel: parseComputeModelConfig(cfgNow.compute_model),
-          localModel: parseLocalModelConfig(cfgNow.local_model),
-          ownerToken,
-          forceRepl
-        });
-      }
+      await runWizardAndShell(opts, { forceRepl, requireTty: false });
       return;
     }
     const isInteractiveTty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     let client;
     if (isInteractiveTty && !opts.wallet) {
+      const [{ AgentCloudClient }, { promptUnlock, startInlineSpinner }] = await Promise.all([load('client'), load('portal')]);
       const password = (typeof opts.password === 'string' && opts.password)
         || process.env.OCTRA_PASSWORD
         || process.env.OCTRA_CLOUD_PASSWORD
@@ -877,6 +865,7 @@ async function main() {
       && pendingCircle === client.circleId
       && (!pendingNet || pendingNet === network);
     if (matchesPending) {
+      const { seedStarterContexts, verifyRpcNetwork } = await load('wizard');
       const rpcChanged = Boolean(opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC) && rpcUrl !== (cfg.rpc_url || '');
       if (rpcChanged) {
         await verifyRpcNetwork(new Rpc(rpcUrl), net);
@@ -902,15 +891,7 @@ async function main() {
         await spawnUnlockDaemon(client, Number(opts.ttl || 1800), getDefaultSock(), ownerToken);
       }
     }
-    await startInteractiveShell({
-      client, version: cliVer, network, workspace: cfg.circle_id === client.circleId ? cfg.cloud_name : '',
-      privacyClass: client.privacyClass || (cfg.circle_id === client.circleId ? cfg.privacy_class || '' : ''),
-      computeModel: parseComputeModelConfig(cfg.compute_model),
-      localModel: parseLocalModelConfig(cfg.local_model),
-      ownerToken,
-      cloudCliPath: __file,
-      forceRepl
-    });
+    await launchTui(opts, { client, version: cliVer, network, cfg, ownerToken, forceRepl });
     return;
   }
 
@@ -922,7 +903,7 @@ async function main() {
   const activeSock = !useDirect || queueOperation ? await pingSession() : null;
 
   if (activeSock && cmd !== 'circle') {
-    const { circleId, rpcUrl } = resolveTarget(clientOpts);
+    const { circleId, rpcUrl } = await resolveTarget(clientOpts);
     const endpointSelected = clientOpts.rpc || opts.mainnet || opts.devnet || opts.network || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC;
     const circleSelected = cmd !== 'compute' && (opts.circle || process.env.OCTRA_CIRCLE || process.env.OCTRA_CLOUD_CIRCLE);
     if ((circleSelected && activeSock.circle_id !== circleId) || (endpointSelected && activeSock.rpc_url !== rpcUrl)) {
@@ -945,20 +926,41 @@ async function main() {
   let directPending;
   const unlockDirect = () => (directPending ||= getUnlockedClient(clientOpts));
   const session = async (op, params = {}, onProgress) => {
+    const wantsPrivateWrite = !isAgentSubprocess && !params.callerScope && process.stdin.isTTY && (
+      (op === 'ctx_put' && (
+        (Array.isArray(params.tags) ? params.tags : String(params.tags || '').split(',')).some(t => String(t || '').trim().toLowerCase() === 'local-only') ||
+        (await load('client')).isReservedSystemSlot(params.slot)
+      )) ||
+      (op === 'handoff_create' && (Boolean(params.private) || String(params.toAgent || '').toLowerCase() === 'local'))
+    );
     const attachOwner = !isAgentSubprocess && !params.callerScope && (
-      ownerOps.has(op) || (op === 'chain_call' && params.rpcUrl) || (sharedOps.has(op) && Boolean(ownerToken))
+      ownerOps.has(op) || (op === 'chain_call' && params.rpcUrl) || wantsPrivateWrite || (sharedOps.has(op) && Boolean(ownerToken))
     );
     if (attachOwner && !ownerToken) {
       if (!process.stdin.isTTY && !useDirect) throw new Error('owner unlock required. use the interactive octra workspace');
       direct ||= await unlockDirect();
       ownerToken = ownerSessionToken(direct, activeSock);
     }
-    return sessionCall(op, {
-      ...params,
-      session_id: activeSock?.session_id,
-      ...(isAgentSubprocess ? { callerScope: 'cloud' } : {}),
-      ...(attachOwner ? { owner_token: ownerToken } : {})
-    }, undefined, undefined, onProgress);
+    try {
+      return await sessionCall(op, {
+        ...params,
+        session_id: activeSock?.session_id,
+        ...(isAgentSubprocess ? { callerScope: 'cloud' } : {}),
+        ...(attachOwner ? { owner_token: ownerToken } : {})
+      }, undefined, undefined, onProgress);
+    } catch (err) {
+      if (!attachOwner && !ownerToken && !isAgentSubprocess && !params.callerScope && process.stdin.isTTY &&
+          (op === 'ctx_get' || op === 'handoff_get') && /marked local-only/i.test(String(err?.message || ''))) {
+        direct ||= await unlockDirect();
+        ownerToken = ownerSessionToken(direct, activeSock);
+        return sessionCall(op, {
+          ...params,
+          session_id: activeSock?.session_id,
+          owner_token: ownerToken
+        }, undefined, undefined, onProgress);
+      }
+      throw err;
+    }
   };
   const queued = async id => {
     const list = await session('wallet_proposals', { status: 'pending' });
@@ -979,21 +981,27 @@ async function main() {
     return fallbackFn(direct);
   };
 
-  const runWorkspace = async req => {
-    if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal octra session');
-    if (req.options?.expandOnce && activeSock) throw new Error('lock the current session before authorizing a paid expansion');
-    if (!activeSock) direct ||= await unlockDirect();
-    return withSaveProgress(report => activeSock ? session('workspace_record', req, report)
-      : workspaceOperation(direct, req, report), Boolean(req.options?.confirm) && !opts.json);
-  };
-  if (await runRecordCommand(pos, opts, runWorkspace, prepared)) return;
+  if (prepared || ['records', 'checkout', 'push', 'capacity'].includes(cmd) || (['handoff', 'hf'].includes(cmd) && pos[1] === 'export')) {
+    const [{ runRecordCommand }, { withSaveProgress }, { workspaceOperation }] = await Promise.all([
+      load('records-command'), load('terminal'), load('workspace-ops')
+    ]);
+    const runWorkspace = async req => {
+      if (isAgentSubprocess || opts['as-agent']) throw new Error('workspace files require a personal octra session');
+      if (req.options?.expandOnce && activeSock) throw new Error('lock the current session before authorizing a paid expansion');
+      if (!activeSock) direct ||= await unlockDirect();
+      return withSaveProgress(report => activeSock ? session('workspace_record', req, report)
+        : workspaceOperation(direct, req, report), Boolean(req.options?.confirm) && !opts.json);
+    };
+    if (await runRecordCommand(pos, opts, runWorkspace, prepared)) return;
+  }
 
-  const sessionWorkspace = (scope = '') => {
+  const sessionWorkspace = async (scope = '') => {
     const call = (op, params) => session(op, scope ? { ...params, callerScope: scope } : params);
+    const { network } = await resolveTarget(clientOpts);
     return {
       circleId: activeSock.circle_id,
       rpcUrl: activeSock.rpc_url,
-      network: resolveTarget(clientOpts).network,
+      network,
       handle: activeSock.handle,
       signer: { address: activeSock.address },
       getContext: slot => call('ctx_get', { slot }),
@@ -1005,6 +1013,7 @@ async function main() {
     };
   };
   const endpointTurn = async (custom, task, fallback = null) => {
+    const [{ getAgentModel }, { parseLocalModelConfig, runLocalModelTurn }] = await Promise.all([load('models'), load('local-model')]);
     const config = custom ? {
       url: custom.url,
       model: getAgentModel(custom.id, { customAgents: [custom] }),
@@ -1013,7 +1022,7 @@ async function main() {
     } : parseLocalModelConfig(loadLocalConfig().local_model);
     if (!config) throw new Error('no local model configured (run "octra local set --model <name>" or "octra local detect")');
     const useSession = activeSock && !config.token_secret;
-    const client = useSession ? sessionWorkspace(custom ? 'cloud' : '') : fallback || await getUnlockedClient(opts);
+    const client = useSession ? await sessionWorkspace(custom ? 'cloud' : '') : fallback || await getUnlockedClient(opts);
     return runLocalModelTurn({
       config, client, ...task,
       ...(custom ? { agentId: custom.id, callerScope: 'cloud' } : {}),
@@ -1022,6 +1031,7 @@ async function main() {
   };
 
   if (cmd === 'do' || cmd === 'intent') {
+    const { executeIntent, signatureReview, tryParseIntent } = await load('intents');
     const text = (typeof opts.intent === 'string' && opts.intent) ? opts.intent : pos.slice(1).join(' ').trim();
     if (!text) {
       throw new Error('usage: octra do "<intent>" (e.g. octra do "send 2 oct to oct...", octra do "check balances", octra do "handoff to codex: ...")');
@@ -1074,6 +1084,7 @@ async function main() {
   }
 
   if (cmd === 'status') {
+    const { inspectAllAgentsAsync } = await load('agents');
     const st = await callOp('status', {}, (c) => c.getStatus());
     const subs = await inspectAllAgentsAsync();
     printOut({ ...st, session_daemon: Boolean(activeSock), subscriptions: subs }, true);
@@ -1083,6 +1094,7 @@ async function main() {
   if (cmd === 'receive' || cmd === 'fund') {
     if (pos.length > 2) throw new Error('usage: octra receive [wallet]');
     if (pos[1]) {
+      const [{ findWallet }, { explorerAddressUrl, normalizeChain }] = await Promise.all([load('intents'), load('wallets')]);
       const { primary_wallet, wallets } = await callOp('wallet_list', {}, c => c.listWallets());
       const w = findWallet([primary_wallet, ...wallets].filter(Boolean), pos[1]);
       if (!w || w.locked || !w.address) throw new Error('wallet "' + pos[1] + '" not found or unavailable');
@@ -1092,7 +1104,7 @@ async function main() {
         return;
       }
     }
-    const { network, net } = resolveTarget(opts);
+    const { network, net } = await resolveTarget(opts);
     const st = await callOp('status', {}, (c) => c.getStatus());
     const explorer = `${net.explorer_url}/address.html?addr=${st.address}`;
     printOut({
@@ -1107,7 +1119,8 @@ async function main() {
   }
 
   if (cmd === 'clear') {
-    const { cfg, network, circleId } = resolveTarget(opts);
+    const { markCliLocalClear } = await load('chat-sync');
+    const { cfg, network, circleId } = await resolveTarget(opts);
     const owner = activeSock?.address || (cfg.circle_id === circleId ? cfg.owner || '' : '');
     if (circleId) {
       clearChatHistory(circleId);
@@ -1118,10 +1131,11 @@ async function main() {
   }
 
   if (cmd === 'chat') {
+    const { clearChatSyncLocalFiles, createChatSyncEngine, DEFAULT_CHAT_SYNC_CAP_OU, loadChatSyncPolicy, saveChatSyncPolicy } = await load('chat-sync');
     const sub = pos[1] || 'sync';
     if (sub !== 'sync') throw new Error('usage: octra chat sync [status|enable|pause|resume|off|memory-only|cap <oct>|now]');
     const action = (pos[2] || 'status').toLowerCase();
-    const { cfg, network, circleId } = resolveTarget(opts);
+    const { cfg, network, circleId } = await resolveTarget(opts);
     if (!CIRCLE_RE.test(circleId)) {
       throw new Error('no circle configured (run "octra init" or "octra join --circle <oct...>")');
     }
@@ -1259,13 +1273,16 @@ async function main() {
 
   if (cmd === 'reset-devices') {
     const res = await callOp('chat_clear', { agent: opts.agent || 'owner' }, (c) => syncChatReset(c, { agent: opts.agent || 'owner' }));
-    const circleId = activeSock?.circle_id || resolveTarget(opts).circleId;
+    const circleId = activeSock?.circle_id || (await resolveTarget(opts)).circleId;
     if (circleId && !res?.checked) clearChatHistory(circleId);
     printOut(res, true);
     return;
   }
 
   if (cmd === 'resume') {
+    const [{ resumeSummaryFields, summarizeResumeWork }, { inspectCustomAgent, loadCustomAgents }] = await Promise.all([
+      load('resume'), load('custom-agents')
+    ]);
     const readNote = slot => callOp('ctx_get', { slot }, c => c.getContext(slot));
     const query = { status: 'all', page: 1, limit: Number.MAX_SAFE_INTEGER };
     const [charter, decisions, hfRes] = await Promise.all([
@@ -1275,7 +1292,7 @@ async function main() {
     const memory = [charter, decisions].filter(Boolean);
     const handoffs = hfRes?.handoffs || [];
     const details = new Map();
-    const circleId = activeSock?.circle_id || resolveTarget(opts).circleId;
+    const circleId = activeSock?.circle_id || (await resolveTarget(opts)).circleId;
     const reviews = circleId ? loadHandoffReviews(circleId) : {};
     const top = summarizeResumeWork({ handoffs, handoffReviews: reviews }).primaryJob?.raw;
     if (top && (top.notes || top.status === 'done')) {
@@ -1311,6 +1328,7 @@ async function main() {
   }
 
   if (['encrypt', 'decrypt', 'stealth', 'claim'].includes(cmd)) {
+    const { pvacRequirementMessage } = await load('octra-privacy');
     if (cmd === 'claim') {
       const res = await callOp('stealth_scan', { from_epoch: Number(opts['from-epoch'] || 0), limit: Number(opts.limit || 100) }, (c) => c.scanStealthOutputs({ fromEpoch: Number(opts['from-epoch'] || 0), limit: Number(opts.limit || 100) }));
       printOut({ ...res, note: res.claimable?.length ? pvacRequirementMessage('claim') : 'no unclaimed stealth outputs found' }, true);
@@ -1329,8 +1347,9 @@ async function main() {
   }
 
   if (cmd === 'cron') {
+    const { buildCloudRoutineGuide, checkLocalRunnerStatus, createRoutineRecord, formatCrontabLine, installLocalCrontab, loadRoutines, recordRoutineResult, ROUTINE_TEMPLATES, saveRoutines } = await load('routines');
     const sub = pos[1] || 'ls';
-    const client = activeSock ? sessionWorkspace() : await getUnlockedClient(opts);
+    const client = activeSock ? await sessionWorkspace() : await getUnlockedClient(opts);
     const { routines, rev } = await loadRoutines(client);
     if (sub === 'ls' || sub === 'list') {
       const runnerStatus = checkLocalRunnerStatus(routines);
@@ -1392,6 +1411,9 @@ async function main() {
       return;
     }
     if (sub === 'run') {
+      const [{ loadCustomAgents }, { launchAgent }, { normalizeFolderGrant }] = await Promise.all([
+        load('custom-agents'), load('agents'), load('access')
+      ]);
       const id = pos[2];
       const job = id ? routines.find(r => r.id === id) : routines[0];
       if (!job) throw new Error(id ? `routine "${id}" not found` : 'no routines configured yet');
@@ -1410,7 +1432,12 @@ async function main() {
               prompt, printMode: true, folderGrant, allowUnrestricted: Boolean(opts['allow-local-tools']), cloudCliPath: __file });
       } finally {
         try {
-          await recordRoutineResult(client, job, res && !res.code ? 'ok' : 'error', client.handle || 'owner');
+          const runStatus = res && !res.code ? 'ok' : 'error';
+          if (activeSock) {
+            await session('cron_record_run', { job, status: runStatus, agent: client.handle || 'owner' });
+          } else {
+            await recordRoutineResult(client, job, runStatus, client.handle || 'owner');
+          }
         } catch (err) {
           warning = 'run status was not saved. ' + err.message;
           if (!opts.json || !res) console.error(warning);
@@ -1448,8 +1475,9 @@ async function main() {
   }
 
   if (cmd === 'playbook') {
+    const { AGENTS_PLAYBOOK_SLOT, buildAgentsPlaybook } = await load('playbook');
     const sub = pos[1] || 'show';
-    const { cfg, network, rpcUrl, circleId, handle } = resolveTarget(opts);
+    const { cfg, network, rpcUrl, circleId, handle } = await resolveTarget(opts);
     const sameCircle = cfg.circle_id === circleId;
     let privacyClass = sameCircle ? (cfg.privacy_class || '') : '';
     if (!privacyClass && CIRCLE_RE.test(circleId || '')) {
@@ -1497,6 +1525,7 @@ async function main() {
   }
 
   if (cmd === 'ctx') {
+    const { isChatSyncSlot, LOCAL_ONLY_TAG } = await load('client');
     const sub = pos[1] || 'ls';
     if (sub === 'ls' || sub === 'list') {
       const res = await callOp('ctx_list', { page: Number(opts.page || 1), limit: Number(opts.limit || 25), includeArchived: Boolean(opts.all) }, (c) =>
@@ -1635,9 +1664,10 @@ async function main() {
       } else if (opts.value !== undefined) {
         value = String(opts.value);
       } else {
+        const { promptPassword } = await load('portal');
         value = await promptPassword(`secret value for "${name}": `);
       }
-      if (opts.kind === 'env') envObj = parseEnvValues(value);
+      if (opts.kind === 'env') envObj = (await load('workspace')).parseEnvValues(value);
       const params = {
         name,
         kind: opts.kind || 'secret',
@@ -1722,6 +1752,12 @@ async function main() {
 
   if (cmd === 'wallet') {
     const sub = pos[1] || 'ls';
+    const walletMeta = (chain) => ({
+      rpcUrl: opts.rpc || '',
+      description: opts.desc || '',
+      tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [chain],
+      overwrite: Boolean(opts.force)
+    });
     if (sub === 'ls' || sub === 'list') {
       const res = await callOp('wallet_list', {}, (c) => c.listWallets());
       printOut(res, true);
@@ -1731,14 +1767,7 @@ async function main() {
       const name = pos[2];
       const chain = opts.chain || 'octra';
       if (!name) throw new Error('usage: octra wallet new <name> --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> [--desc "..."] [--force]');
-      const params = {
-        name,
-        chain,
-        rpcUrl: opts.rpc || '',
-        description: opts.desc || '',
-        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [chain],
-        overwrite: Boolean(opts.force)
-      };
+      const params = { name, chain, ...walletMeta(chain) };
       const res = await callOp('wallet_create', params, (c) => c.createWallet(params));
       printOut(res, true);
       return;
@@ -1751,16 +1780,8 @@ async function main() {
       let secretInput = '';
       if (opts.file) secretInput = fs.readFileSync(opts.file, 'utf8').trim();
       else if (opts.key !== undefined && opts.key !== true) secretInput = String(opts.key);
-      else secretInput = await promptPassword(`private key / keypair for ${opts.chain} wallet "${name}": `);
-      const params = {
-        name,
-        chain: opts.chain,
-        secretInput,
-        rpcUrl: opts.rpc || '',
-        description: opts.desc || '',
-        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [opts.chain],
-        overwrite: Boolean(opts.force)
-      };
+      else secretInput = await (await load('portal')).promptPassword(`private key / keypair for ${opts.chain} wallet "${name}": `);
+      const params = { name, chain: opts.chain, secretInput, ...walletMeta(opts.chain) };
       const res = await callOp('wallet_import', params, (c) => c.importWallet(params));
       printOut(res, true);
       return;
@@ -1771,28 +1792,12 @@ async function main() {
         throw new Error('usage: octra wallet add <name> --chain <evm|base|arbitrum|sepolia|solana|btc|octra> --address <addr> [--rpc <url>] [--force]');
       }
       if (opts.key !== undefined && opts.key !== true && !opts['watch-only']) {
-        const params = {
-          name,
-          chain: opts.chain,
-          secretInput: String(opts.key),
-          rpcUrl: opts.rpc || '',
-          description: opts.desc || '',
-          tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [opts.chain],
-          overwrite: Boolean(opts.force)
-        };
+        const params = { name, chain: opts.chain, secretInput: String(opts.key), ...walletMeta(opts.chain) };
         const res = await callOp('wallet_import', params, (c) => c.importWallet(params));
         printOut(res, true);
         return;
       }
-      const params = {
-        name,
-        chain: opts.chain,
-        address: opts.address,
-        rpcUrl: opts.rpc || '',
-        description: opts.desc || '',
-        tags: opts.tags ? String(opts.tags).split(',').map((s) => s.trim()).filter(Boolean) : [opts.chain],
-        overwrite: Boolean(opts.force)
-      };
+      const params = { name, chain: opts.chain, address: opts.address, ...walletMeta(opts.chain) };
       const res = await callOp('wallet_add_watch', params, (c) => c.addWatchWallet(params));
       printOut(res, true);
       return;
@@ -1883,6 +1888,7 @@ async function main() {
       }
       if (opts.propose) throw new Error('run octra unlock before queuing a request');
       const client = await getUnlockedClient(opts);
+      const { signatureReview } = await load('intents');
       if (!opts.yes && !await confirmReview(await signatureReview(client, name, message))) throw new Error('cancelled');
       const res = await client.signWalletMessage(name, message);
       printOut(res, true);
@@ -1897,76 +1903,39 @@ async function main() {
     if (!CIRCLE_RE.test(targetCircle)) {
       throw new Error('usage: octra circle <info|view|call> <circle_id> [method] [--params \'[...]\']');
     }
-    const { rpcUrl } = resolveTarget(opts);
-    if (sub === 'info') {
+    const { cfg, rpcUrl } = await resolveTarget(opts);
+    const circleRead = async (sessionOp, sessionParams, rpcCall) => {
       const rpc = new Rpc(rpcUrl);
       try {
-        const res = await rpc.circleInfo(targetCircle);
-        printOut(res, true);
-        return;
+        return await rpcCall(rpc, null);
       } catch (plainErr) {
-        if (activeSock && activeSock.rpc_url === rpcUrl) {
-          const res = await session('circle_info', { circleId: targetCircle });
-          printOut(res, true);
-          return;
-        }
+        if (activeSock && activeSock.rpc_url === rpcUrl) return session(sessionOp, sessionParams);
         const wallet = loadWalletOpt(opts);
-        if (wallet) {
-          const signer = new Signer(rpc, wallet);
-          const res = await rpc.circleInfo(targetCircle, signer);
-          printOut(res, true);
-          return;
-        }
-        const { cfg } = resolveTarget(opts);
+        if (wallet) return rpcCall(rpc, new Signer(rpc, wallet));
         const hasCred = Boolean(
           opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD ||
           (cfg.circle_id && (cfg.circle_id === targetCircle || opts.vault))
         );
         if (hasCred) {
           const client = await getUnlockedClient({ ...opts, circle: opts.circle || cfg.circle_id || targetCircle });
-          const res = await client.rpc.circleInfo(targetCircle, client.signer);
-          printOut(res, true);
-          return;
+          return rpcCall(client.rpc, client.signer);
         }
         throw new Error(`${plainErr.message} (for private scoped circles, run "octra unlock" or pass --wallet / workspace password)`);
       }
+    };
+    if (sub === 'info') {
+      const res = await circleRead('circle_info', { circleId: targetCircle }, (rpc, signer) => rpc.circleInfo(targetCircle, signer));
+      printOut(res, true);
+      return;
     }
     if (sub === 'view') {
       const method = pos[3] || opts.method;
       if (!method) throw new Error('usage: octra circle view <circle_id> <method> [--params \'[...]\']');
       const params = opts.params ? JSON.parse(opts.params) : [];
       const args = Array.isArray(params) ? params : [params];
-      const rpc = new Rpc(rpcUrl);
-      try {
-        const res = await rpc.viewJson(targetCircle, method, args);
-        printOut(res, true);
-        return;
-      } catch (plainErr) {
-        if (activeSock && activeSock.rpc_url === rpcUrl) {
-          const res = await session('circle_view', { circleId: targetCircle, method, params: args });
-          printOut(res, true);
-          return;
-        }
-        const wallet = loadWalletOpt(opts);
-        if (wallet) {
-          const signer = new Signer(rpc, wallet);
-          const res = await rpc.viewJson(targetCircle, method, args, signer);
-          printOut(res, true);
-          return;
-        }
-        const { cfg } = resolveTarget(opts);
-        const hasCred = Boolean(
-          opts.password || process.env.OCTRA_PASSWORD || process.env.OCTRA_CLOUD_PASSWORD ||
-          (cfg.circle_id && (cfg.circle_id === targetCircle || opts.vault))
-        );
-        if (hasCred) {
-          const client = await getUnlockedClient({ ...opts, circle: opts.circle || cfg.circle_id || targetCircle });
-          const res = await client.rpc.viewJson(targetCircle, method, args, client.signer);
-          printOut(res, true);
-          return;
-        }
-        throw new Error(`${plainErr.message} (for private scoped circles, run "octra unlock" or pass --wallet / workspace password)`);
-      }
+      const res = await circleRead('circle_view', { circleId: targetCircle, method, params: args }, (rpc, signer) => rpc.viewJson(targetCircle, method, args, signer));
+      printOut(res, true);
+      return;
     }
     if (sub === 'call') {
       const method = pos[3] || opts.method;
@@ -1986,6 +1955,9 @@ async function main() {
   }
 
   if (cmd === 'compute') {
+    const [{ buildModelPromptParams, parseComputeModelConfig, validateComputeSpec }, { startInlineSpinner }] = await Promise.all([
+      load('compute'), load('portal')
+    ]);
     const savedModel = parseComputeModelConfig(loadLocalConfig().compute_model);
     const firstArg = pos[1] || '';
     const hasCirclePos = CIRCLE_RE.test(firstArg);
@@ -2071,6 +2043,9 @@ async function main() {
   }
 
   if (cmd === 'run') {
+    const [{ loadCustomAgents }, { AGENT_IDS, launchAgent, resolveAgentId }, { localTaskOptions }, { normalizeFolderGrant }] = await Promise.all([
+      load('custom-agents'), load('agents'), load('local-model'), load('access')
+    ]);
     const customList = loadCustomAgents();
     const rawTarget = String(pos[1] || '').toLowerCase();
     const customHit = customList.find(c => c.id === rawTarget);
@@ -2127,6 +2102,7 @@ async function main() {
   }
 
   if (cmd === 'passwd') {
+    const { promptPassword } = await load('portal');
     const client = await getUnlockedClient(opts);
     const envNewPw = process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || '';
     delete process.env.OCTRA_NEW_PASSWORD;
@@ -2143,8 +2119,10 @@ async function main() {
     const envNewPw = process.env.OCTRA_NEW_PASSWORD || process.env.OCTRA_CLOUD_NEW_PASSWORD || '';
     delete process.env.OCTRA_NEW_PASSWORD;
     delete process.env.OCTRA_CLOUD_NEW_PASSWORD;
-    if (opts['new-password'] === true) throw new Error('--new-password requires a value of at least 12 characters');
-    const newPassword = opts['new-password'] || envNewPw || '';
+    if (Object.hasOwn(opts, 'new-password') && (typeof opts['new-password'] !== 'string' || opts['new-password'].length < 12)) {
+      throw new Error('--new-password requires a value of at least 12 characters');
+    }
+    const newPassword = (typeof opts['new-password'] === 'string' && opts['new-password']) || envNewPw || '';
     const res = await client.rotateKeyEpoch({ revokeAddr: opts.revoke || pos[1] || '', newPassword });
     if (res?.vault_v2) updateWorkspaceVault(client.circleId, res.vault_v2);
     printOut(res, true);
@@ -2185,7 +2163,8 @@ async function main() {
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(__file)) {
-  main().catch((err) => {
+  main().catch(async (err) => {
+    const { clean } = await load('terminal');
     console.error('  ' + clean(err.message || err));
     process.exit(1);
   });

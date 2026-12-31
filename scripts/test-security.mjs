@@ -30,9 +30,14 @@ import {
 } from '../lib/compute.mjs';
 import {
   computeSecretTag,
+  createVaultV2,
+  decryptJsonE2E3,
   deriveP256FromSeed,
   deriveSecretSubkey,
   encryptJsonE2E3,
+  inspectWrapKdf,
+  openVaultV2,
+  padJsonPlaintext,
   generateEpochBundle,
   generateWallet,
   normalizeWallet,
@@ -40,6 +45,7 @@ import {
   recordAad,
   sha256Hex,
   unwrapEpochForMember,
+  unwrapEpochWithPassword,
   wrapEpochForMember,
   wrapEpochWithPassword
 } from '../lib/crypto.mjs';
@@ -1726,4 +1732,225 @@ test('v0.6.9 gate: @local completes shared handoffs, REPL guards first private t
   assert.equal(lineProc.status, 0, lineProc.stderr);
   assert.match(lineProc.stdout, /-32600/);
   assert.match(lineProc.stdout, /"id":71/);
+});
+
+test('v0.7.0 PQ hardening: scrypt V2/PW1 with legacy PBKDF2 compat, symmetric-only solo deploy/rotate/profile, --local-vault, and E2E3 bucket padding', async () => {
+  const w = generateWallet();
+  const pw = 'correct-horse-battery-staple-99';
+  const circleId = generateWallet().address;
+  const salt = '0123456789abcdef0123456789abcdef';
+
+  const vScrypt = createVaultV2(w, pw);
+  const vLegacy = createVaultV2(w, pw, { kdf: 'pbkdf2' });
+  assert.equal(inspectWrapKdf(vScrypt), 'scrypt');
+  assert.equal(inspectWrapKdf(vLegacy), 'pbkdf2');
+  assert.equal(openVaultV2(vScrypt, pw).address, w.address);
+  assert.equal(openVaultV2(vLegacy, pw).address, w.address);
+  assert.throws(() => openVaultV2(vScrypt, 'wrong-password-12345'), /wrong cloud password/);
+
+  const rawV = Buffer.from(vScrypt.slice(3), 'base64');
+  const badParamV = Buffer.from(rawV);
+  badParamV[2] = 16;
+  assert.throws(() => openVaultV2('V2:' + badParamV.toString('base64'), pw), /wrong cloud password/);
+  const dosParamV = Buffer.from(rawV);
+  dosParamV[2] = 20;
+  assert.throws(() => openVaultV2('V2:' + dosParamV.toString('base64'), pw), /corrupt vault/);
+  const over256V = Buffer.from(rawV);
+  over256V[2] = 18;
+  assert.throws(() => openVaultV2('V2:' + over256V.toString('base64'), pw), /corrupt vault/);
+  assert.throws(() => createVaultV2(w, pw, { logN: 18, r: 8, p: 1 }), /scrypt memory limit exceeded/);
+
+  const b1 = generateEpochBundle();
+  const b2 = generateEpochBundle(b1.slotKey);
+  for (const ep of [1, 10000]) {
+    const m1490 = encryptJsonE2E3(b1.encKey, ep, { m: 'a'.repeat(1480) }, recordAad(circleId, ep, 'meta'));
+    assert.ok(m1490.length <= 2048, `ep ${ep} meta ${m1490.length} > 2048`);
+    const n6095 = encryptJsonE2E3(b1.encKey, ep, { n: 'b'.repeat(6085) }, recordAad(circleId, ep, 'handoff_note', '1'));
+    assert.ok(n6095.length <= 8192, `ep ${ep} note ${n6095.length} > 8192`);
+    const h12230 = encryptJsonE2E3(b1.encKey, ep, { h: 'c'.repeat(12220) }, recordAad(circleId, ep, 'handoff'));
+    assert.ok(h12230.length <= 16384, `ep ${ep} handoff ${h12230.length} > 16384`);
+  }
+  const pwLegacy = wrapEpochWithPassword(b1.raw, pw, circleId, salt, 1, null, { kdf: 'pbkdf2' });
+  const pwScrypt = wrapEpochWithPassword(b2.raw, pw, circleId, salt, 2);
+  assert.equal(inspectWrapKdf(pwLegacy), 'pbkdf2');
+  assert.equal(inspectWrapKdf(pwScrypt), 'scrypt');
+  const cache = new Map();
+  assert.deepEqual(unwrapEpochWithPassword(pwLegacy, pw, circleId, salt, 1, cache).encKey, b1.encKey);
+  assert.deepEqual(unwrapEpochWithPassword(pwScrypt, pw, circleId, salt, 2, cache).encKey, b2.encKey);
+  assert.equal(cache.size, 2);
+  const rawPw = Buffer.from(pwScrypt.slice(4), 'base64');
+  const badParamPw = Buffer.from(rawPw);
+  badParamPw[2] = 16;
+  assert.throws(() => unwrapEpochWithPassword('PW1:' + badParamPw.toString('base64'), pw, circleId, salt, 2), /wrong cloud password/);
+
+  const ctSmall1 = encryptJsonE2E3(b1.encKey, 1, { a: 'x' }, recordAad(circleId, 1, 'ctx', 's1'));
+  const ctSmall2 = encryptJsonE2E3(b1.encKey, 1, { a: 'x'.repeat(180) }, recordAad(circleId, 1, 'ctx', 's2'));
+  assert.equal(ctSmall1.length, ctSmall2.length);
+  assert.equal(decryptJsonE2E3(ctSmall1, new Map([[1, b1.encKey]]), recordAad(circleId, 1, 'ctx', 's1')).data.a, 'x');
+  assert.equal(padJsonPlaintext('{"a":1}').length, 256);
+  const ctLargeMeta = encryptJsonE2E3(b1.encKey, 1, { m: 'z'.repeat(1400) }, recordAad(circleId, 1, 'meta'));
+  assert.ok(ctLargeMeta.length <= 2048, `meta ciphertext ${ctLargeMeta.length} exceeded 2048`);
+
+  const vm = createWasmVm();
+  const owner = generateWallet();
+  const soloCircle = generateWallet().address;
+  const soloBundle = generateEpochBundle();
+  const soloPwWrap = wrapEpochWithPassword(soloBundle.raw, pw, soloCircle, salt, 1);
+  const soloMeta = encryptJsonE2E3(soloBundle.encKey, 1, { name: 'solo-pq' }, recordAad(soloCircle, 1, 'meta'));
+  assert.equal(vm.exec(owner.address, 'init', [soloMeta, salt, soloPwWrap, '', 1, '', '']).rc, 0);
+  assert.equal(vm.exec(owner.address, 'register_vault', ['owner', vScrypt]).rc, 0);
+  const soloClient = makeOfflineClient(vm, soloCircle, owner, soloBundle, pw, owner.address);
+
+  const profRes = await soloClient.updateOwnProfile({ label: 'solo' });
+  assert.equal(profRes.ok, true);
+  const memAfterProf = JSON.parse(vm.exec(owner.address, 'get_member', [owner.address], true).ret);
+  assert.equal(memAfterProf.enc_pubkey, '');
+
+  const rotRes = await soloClient.rotateKeyEpoch({ password: pw });
+  assert.equal(rotRes.ok, true);
+  assert.equal(rotRes.pq_mode, 'symmetric-only');
+  const ekAfter = JSON.parse(vm.exec(owner.address, 'get_epoch_keys', [owner.address], true).ret);
+  assert.equal(ekAfter.member_wraps.length, 0);
+  assert.equal(ekAfter.pw_wraps.length, 2);
+
+  const vmLocal = createWasmVm();
+  const localCircle = generateWallet().address;
+  const localBundle = generateEpochBundle();
+  const localPwWrap = wrapEpochWithPassword(localBundle.raw, pw, localCircle, salt, 1);
+  const localMeta = encryptJsonE2E3(localBundle.encKey, 1, { name: 'local-vault-test' }, recordAad(localCircle, 1, 'meta'));
+  assert.equal(vmLocal.exec(owner.address, 'init', [localMeta, salt, localPwWrap, '', 1, '', '']).rc, 0);
+  const localClient = makeOfflineClient(vmLocal, localCircle, owner, localBundle, pw, owner.address);
+  const chPw = await localClient.changePassword('brand-new-passphrase-2026!');
+  assert.equal(chPw.ok, true);
+  assert.equal(chPw.vault_tx, null);
+  assert.equal(inspectWrapKdf(chPw.vault_v2), 'scrypt');
+  const onchainV = JSON.parse(vmLocal.exec(owner.address, 'get_vault', [owner.address], true).ret);
+  assert.equal(onchainV.exists, false);
+
+  const tmpSockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'octra-070-sync-'));
+  try {
+    const sockPath = path.join(tmpSockDir, 'session.sock');
+    const daemonClient = AgentCloudClient.fromSessionState(soloClient.exportSessionState());
+    daemonClient.rpc = soloClient.rpc;
+    daemonClient.signer = soloClient.signer;
+    assert.equal(daemonClient.password, null);
+    const srv = await startSessionServer(daemonClient, { sockPath, ttlSec: 120, writePid: false, ownerToken: 'tok-070' });
+    try {
+      const rot2 = await soloClient.rotateKeyEpoch({ password: pw });
+      assert.equal(rot2.key_epoch, 3);
+      await sessionCall('sync_keys', { owner_token: 'tok-070', password: pw }, sockPath);
+      assert.equal(daemonClient.keyEpoch, 3);
+      assert.equal(daemonClient.password, null);
+      const putRes = await sessionCall('ctx_put', { slot: 'notes/ep3', body: 'ok on epoch 3', callerScope: 'cloud' }, sockPath);
+      assert.equal(putRes.ok, true);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(tmpSockDir, { recursive: true, force: true });
+  }
+});
+
+test('v0.7.0 gate: --local-vault rollover, 20-epoch overflow parent_owner_wrap after password change, and 128-epoch rotation cap', async (t) => {
+  const pw1 = 'initial-passphrase-2026!';
+  const pw2 = 'rotated-passphrase-2026!';
+  const owner = generateWallet();
+  const vms = new Map();
+  const parentId = generateWallet().address;
+  const childId = generateWallet().address;
+  vms.set(parentId, createWasmVm());
+  let spawned = false;
+
+  t.mock.method(Rpc.prototype, 'viewJson', async (cid, method, params = []) => {
+    const v = vms.get(cid);
+    if (!v) throw new Error('unknown circle ' + cid);
+    const out = v.exec(owner.address, method, params, true);
+    if (out.rc !== 0) throw new Error(`view ${method} failed: ${out.rc}`);
+    return out.ret ? JSON.parse(out.ret) : null;
+  });
+  t.mock.method(Rpc.prototype, 'circleInfo', async (cid) => (
+    vms.has(cid) ? { circle_id: cid, privacy_class: 'public', browser_mode: 'gateway_allowed', resource_mode: 'public_resources' } : null
+  ));
+  t.mock.method(Signer.prototype, 'deployWasmCircle', async () => ({ ok: true, tx_hash: 'tx-deploy', circle_id: parentId }));
+  t.mock.method(Signer.prototype, 'circleCall', async function (cid, method, params = []) {
+    if (method === 'spawn_next') {
+      assert.equal(spawned, false);
+      spawned = true;
+      vms.set(childId, createWasmVm());
+      return { ok: true, tx_hash: 'tx-spawn', epoch: 1, receipt_return: childId };
+    }
+    const v = vms.get(cid);
+    const out = v.exec(this.address, method, params, false);
+    if (out.rc !== 0) throw new Error(`${method} failed: WASM ${out.rc}`);
+    return { ok: true, tx_hash: 'tx-' + method, epoch: 1, receipt_return: String(out.ret || '') };
+  });
+
+  const deployed = await AgentCloudClient.deployNew({
+    rpcUrl: 'https://offline.invalid',
+    network: 'devnet',
+    wallet: owner,
+    wasmPath: WASM_PATH,
+    password: pw1,
+    privacyClass: 'public',
+    localVault: true,
+    name: 'overflow-rollover-test',
+    description: 'solo local-vault 20 epochs'
+  });
+  assert.equal(deployed.pq_mode, 'symmetric-only');
+  assert.equal(deployed.local_vault, true);
+  assert.equal(deployed.txs.member_key, '');
+  assert.equal(deployed.txs.vault, '');
+  assert.equal(JSON.parse(vms.get(parentId).exec(owner.address, 'get_vault', [owner.address], true).ret).exists, false);
+
+  const client = deployed.client;
+  const metaP = JSON.parse(vms.get(parentId).exec(owner.address, 'get_meta', [], true).ret);
+  await client.putContext({ slot: 'notes/ep1', body: 'archived-epoch-1-secret', archive: true });
+  for (let i = 2; i <= 20; i++) {
+    const bi = generateEpochBundle(client.slotKey);
+    const wi = wrapEpochWithPassword(bi.raw, pw1, parentId, metaP.salt, i, null, { logN: 14, r: 8, p: 1 });
+    assert.equal(vms.get(parentId).exec(owner.address, 'rotate_key_epoch', ['', wi, '', '']).rc, 0);
+    client.keysByEpoch.set(i, bi.encKey);
+    client.keyEpoch = i;
+  }
+  await client.putContext({ slot: 'notes/ep20', body: 'archived-epoch-20-secret', archive: true });
+
+  await assert.rejects(() => client.rollover(WASM_PATH, 'wrong-password-12345'), /wrong cloud password/);
+  assert.equal(spawned, false);
+
+  const rolled = await client.rollover(WASM_PATH, pw1);
+  assert.equal(rolled.ok, true);
+  assert.equal(rolled.next_circle, childId);
+  assert.equal(JSON.parse(vms.get(childId).exec(owner.address, 'get_vault', [owner.address], true).ret).exists, false);
+
+  await client.changePassword(pw2);
+  const childSession = AgentCloudClient.fromSessionState(client.exportSessionState());
+  assert.equal(childSession.password, null);
+
+  let foundParent = false;
+  for await (const part of childSession.workspaceHistory()) {
+    if (part.circle === parentId) {
+      foundParent = true;
+      assert.equal((await part.getContext('notes/ep1')).body, 'archived-epoch-1-secret');
+      assert.equal((await part.getContext('notes/ep20')).body, 'archived-epoch-20-secret');
+    }
+  }
+  assert.equal(foundParent, true);
+
+  const salt = '0123456789abcdef0123456789abcdef';
+  const capVm = createWasmVm();
+  const capId = generateWallet().address;
+  const capB = generateEpochBundle();
+  assert.equal(capVm.exec(owner.address, 'init', [
+    encryptJsonE2E3(capB.encKey, 1, { name: 'cap-test' }, recordAad(capId, 1, 'meta')),
+    salt,
+    wrapEpochWithPassword(capB.raw, pw1, capId, salt, 1, null, { logN: 14, r: 8, p: 1 }),
+    '', 1, '', ''
+  ]).rc, 0);
+  for (let i = 2; i <= 128; i++) {
+    const bi = generateEpochBundle(capB.slotKey);
+    const wi = wrapEpochWithPassword(bi.raw, pw1, capId, salt, i, null, { logN: 14, r: 8, p: 1 });
+    assert.equal(capVm.exec(owner.address, 'rotate_key_epoch', ['', wi, '', '']).rc, 0);
+  }
+  const capClient = makeOfflineClient(capVm, capId, owner, capB, pw1, owner.address);
+  await assert.rejects(() => capClient.rotateKeyEpoch({ password: pw1 }), /128-epoch/);
 });

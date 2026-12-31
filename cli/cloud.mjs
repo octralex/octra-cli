@@ -20,7 +20,7 @@ const readVersion = () => {
 const BOOL_FLAGS = new Set([
   'devnet', 'mainnet', 'json', 'raw', 'pin', 'all', 'archive', 'claim', 'print', 'private', 'allow-insecure',
   'allow-local-tools', 'original', 'expand-once', 'history', 'retry-unknown',
-  'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent',
+  'login', 'skip-login', 'unlock', 'no-password', 'watch-only', 'force', 'as-agent', 'local-vault', 'with-member-key',
   'legacy-recovery', 'help', 'h', 'version', 'v', 'repl', 'no-tui', 'no-shell', 'demo', 'chat', 'yes', 'propose'
 ]);
 
@@ -195,6 +195,8 @@ async function runWizardAndShell(opts, { forceRepl, requireTty = true }) {
     presetNetwork: presetNet,
     privacyClass: opts.privacy || '',
     privacyExplicit: Boolean(opts.privacy),
+    localVault: Boolean(opts['local-vault']),
+    includeOwnerWrap: Boolean(opts['with-member-key']),
     forceRepl,
     presetRpc: opts.rpc || process.env.OCTRA_RPC || process.env.OCTRA_CLOUD_RPC || '',
     spawnDaemon: (c, ttl) => spawnUnlockDaemon(c, ttl, getDefaultSock(), ownerToken),
@@ -261,6 +263,7 @@ async function main() {
       'Run octra lock on each device to close its local session and clear pending approvals.',
       'Keep your recovery file separate from your password. Never share passwords or private keys in chat.',
       'Verify the Circle owner address independently before joining with --owner <address>.',
+      'New solo Circles use symmetric-only encryption (AES-256-GCM + bucket padding + scrypt KDF) with no onchain P-256 key wrap; pass --local-vault to keep even the encrypted wallet backup offchain.',
       'Updating the CLI leaves deployed Circle programs and historical records unchanged.',
       'Only the original owner can request a legacy entry in a private terminal with octra secret get <name-or-id> --legacy-recovery.'
     ];
@@ -619,6 +622,8 @@ async function main() {
       wasmPath,
       password,
       privacyClass,
+      localVault: Boolean(opts['local-vault']),
+      includeOwnerWrap: Boolean(opts['with-member-key']),
       name: cloudName,
       description: opts.desc || 'encrypted octra circle for intents, shared memory, handoffs, secrets, and multi-chain wallets',
       handle: opts.handle || 'owner',
@@ -791,6 +796,10 @@ async function main() {
           const v = await client.rpc.viewJson(client.circleId, 'get_vault', [client.handle || handle || 'owner'], client.signer);
           if (v?.exists && v.vault) vaultV2 = v.vault;
         } catch {}
+      }
+      if (!vaultV2 && client.password && client.signer?.privB64) {
+        const { createVaultV2 } = await load('crypto');
+        vaultV2 = createVaultV2({ address: client.signer.address, public_key: client.signer.pubB64, private_key: client.signer.privB64 }, client.password);
       }
       const priv = client.privacyClass || (cfg.circle_id === client.circleId ? cfg.privacy_class || '' : '') || (network === 'mainnet' ? 'public' : 'scoped');
       const rec = buildRecoveryRecord({

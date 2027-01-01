@@ -1,22 +1,22 @@
 {
   "name": "octra-cli",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "zero-dependency octra cli, js sdk, built-in wallet & intent engine, and encrypted onchain agent workspace (circles, handoffs, secrets vault, and eth/solana wallets across claude code, codex, kimi, and antigravity).",
   "type": "module",
   "license": "MIT",
-  "main": "./index.mjs",
+  "main": "./index.js",
   "exports": {
-    ".": "./index.mjs",
-    "./rpc": "./lib/rpc.mjs",
-    "./crypto": "./lib/crypto.mjs",
-    "./networks": "./lib/networks.mjs",
-    "./wallets": "./lib/wallets.mjs",
-    "./chains": "./lib/chains.mjs",
-    "./compute": "./lib/compute.mjs",
-    "./docs": "./lib/octra-docs.mjs",
-    "./docs-sync": "./lib/docs-sync.mjs",
-    "./chat-sync": "./lib/chat-sync.mjs",
-    "./client": "./lib/client.mjs"
+    ".": "./index.js",
+    "./rpc": "./lib/rpc.js",
+    "./crypto": "./lib/crypto.js",
+    "./networks": "./lib/networks.js",
+    "./wallets": "./lib/wallets.js",
+    "./chains": "./lib/chains.js",
+    "./compute": "./lib/compute.js",
+    "./docs": "./lib/octra-docs.js",
+    "./docs-sync": "./lib/docs-sync.js",
+    "./chat-sync": "./lib/chat-sync.js",
+    "./client": "./lib/node-client.js"
   },
   "repository": {
     "type": "git",
@@ -26,15 +26,15 @@
     "node": ">=20.0.0"
   },
   "bin": {
-    "octra-cli": "cli/cloud.mjs",
-    "octra": "cli/cloud.mjs",
-    "git-remote-octra": "cli/git-remote-octra.mjs"
+    "octra-cli": "cli/cloud.js",
+    "octra": "cli/cloud.js",
+    "git-remote-octra": "cli/git-remote-octra.js"
   },
   "files": [
     "LICENSE",
     "README.md",
     "VERSION",
-    "index.mjs",
+    "index.js",
     "cli/",
     "dist/agent-cloud.wasm",
     "lib/",
@@ -58,7 +58,16 @@
     "ethereum"
   ],
   "scripts": {
-    "test": "node --test scripts/test-wasm.mjs scripts/test-core.mjs scripts/test-e2e-offline.mjs scripts/test-interface.mjs scripts/test-v060.mjs scripts/test-native.mjs scripts/test-chat-sync.mjs scripts/test-security.mjs",
+    "lint": "eslint index.js lib cli scripts && prettier --check index.js lib cli scripts package.json eslint.config.js",
+    "lint:arch": "node scripts/lint-arch.js",
+    "format": "prettier --write index.js lib cli scripts package.json eslint.config.js",
+    "check": "npm run lint && npm run lint:arch",
+    "test": "node --test scripts/test-*.js",
     "build:wasm": "./program/build.sh"
+  },
+  "devDependencies": {
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "espree": "^11.2.0"
   }
 }

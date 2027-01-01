@@ -62,7 +62,7 @@ node __CLOUD_CLI__ wallet history <name> [--limit 10]
 node __CLOUD_CLI__ wallet tokens <name> [--tokens 0x...,0x...]
 node __CLOUD_CLI__ chain call --chain <evm|base|arbitrum|sepolia|solana|solana-devnet|octra|octra-devnet> --method <rpc_method> --params '[...]'
 node __CLOUD_CLI__ model show
-node __CLOUD_CLI__ compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --params '[...]' --propose --agent kimi
+node __CLOUD_CLI__ compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --validator-set-hash <hex64> --params '[...]' --propose --agent kimi
 ```
 
 ## Octra Protocol & Bridge Reference
@@ -76,10 +76,6 @@ node __CLOUD_CLI__ compute <circle_id> <method> --graph-root <hex64> --model-roo
   - Octra bridge vault (AML program): `oct5MrNfjiXFNRDLwsodn8Zm9hDKNGAYt3eQDCQ52bSpCHq`
   - `OCT -> wOCT` locks OCT in the mainnet vault, waits for relayer header/proof, then claims on Ethereum (`https://bridge.octra.org/`).
   - `wOCT -> OCT` burns `wOCT` on Ethereum mainnet and releases OCT on Octra mainnet (`https://docs.octra.org/oct-docs/bridging/`).
-- Run `node __CLOUD_CLI__ docs
-node __CLOUD_CLI__ docs search "<query>"
-node __CLOUD_CLI__ docs get <route|slug>
-node __CLOUD_CLI__ docs ls
-node __CLOUD_CLI__ docs sync` for the full offline protocol, privacy/PVAC, Circle, AML, and JSON-RPC reference.
+- Run `node __CLOUD_CLI__ docs` (or `docs search`, `docs get`, `docs ls`, `docs sync`) for the full offline protocol, privacy/PVAC, Circle, AML, and JSON-RPC reference.
 
 Always identify yourself with `--agent kimi` (or `--from kimi`) so attribution stays clear across agent lanes.

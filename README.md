@@ -4,7 +4,7 @@ Run your agents, share notes and review wallet requests from one terminal. The C
 
 ## Try it offline
 
-From this checkout, run `node cli/cloud.mjs demo`. With the CLI installed, run `octra demo`.
+From this checkout, run `node cli/cloud.js demo`. With the CLI installed, run `octra demo`.
 
 The preview opens the Home desktop with sample data. It runs without reading local configuration, connecting an agent or contacting a network. Press **Enter** to open the waiting request. Press **2** to see the primary wallet, then **Ctrl+K** and type `studio` to find a second one. Try `/handoffs new` to attach a note to a task. Preview changes disappear on exit.
 
@@ -17,7 +17,7 @@ npm install -g octra-cli
 octra
 ```
 
-You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.mjs` in place of `octra` to run that revision.
+You can also run `npx octra-cli@latest`. For a local checkout, use `node cli/cloud.js` in place of `octra` to run that revision.
 
 Choose **Create or resume workspace**, **Restore or join a Circle**, or **Explore offline**. Use ↑ and ↓ to move, then Enter to choose. The footer shows where Esc takes you. You can select text directly during setup.
 
@@ -58,12 +58,12 @@ Each device has its own spending cap. Anyone can see the wallet, Circle, write t
 @codex Build that and test both roles.
 ```
 
-**Ctrl+G** (or `/chat`) previews both **what goes now** (recent chat messages + pinned notes) and **what tools can fetch later** (shared notes, handoffs, wallet metadata, agent-readable secrets, and permitted Circle writes), plus local access scope on this Mac. The `shared chat` header shows a single status badge (`this device`, `queued · N`, `syncing`, `synced`, or `paused`).
+**Ctrl+G** (or `/chat`) previews both **what goes now** (recent chat messages + pinned notes) and **what tools can fetch later** (shared notes, handoffs, wallet metadata, agent-readable secrets, and permitted Circle writes), plus local access scope on this device. The `shared chat` header shows a single status badge (`this device`, `queued · N`, `syncing`, `synced`, or `paused`).
 
 ### From a good reply to a finished job
 
 1. **Make handoff (`/make` or Enter in chat):** Select a single agent reply, edit the request and `Done when:` criteria, and review the recipient, scope, single selected excerpt (other chat turns are never silently appended), pinned notes, and fee estimate. Choose **Save to queue** or **Save and run**. If saving succeeds and agent launch fails, Octra offers to run the saved `#id` without creating a duplicate.
-2. **Track the job (`4 handoffs`):** Follow the same job through **Open -> Claimed -> Agent reported done -> Reviewed by you**. Reply text alone does not prove completion; personal review is recorded on your device and stays separate from wallet transaction signing.
+2. **Track the job (`4 handoffs`):** Follow the same job through **Open -> Claimed -> Agent reported done -> Reviewed by you**. Reply text alone does not prove completion. Personal review is recorded on your device and stays separate from wallet transaction signing.
 3. **Resume work (`/resume` or `octra resume`):** Open your Circle on another device (via recovery file `.octra.json` + password) and immediately see your pinned charter, the latest decision from `memory/decisions`, the active or open job, who claimed it, and the evidence so far without syncing full chat or requiring GitHub. Log durable decisions anytime with `/decision`.
 
 Use `/cron` to save encrypted routines to the Circle and inspect honest runner status (**No runner connected**, **Local crontab**, or **Runner status unknown**). Saved schedules never execute by themselves until a runner is connected.
@@ -150,10 +150,10 @@ Home keeps shared chat and the prompt together. In wide terminals, wallets and a
 | `Ctrl+N`, `/clear` or `/new` | Clear chat on this device instantly (0 OCT), cancel unsent queue, or toggle memory-only chat |
 | `/reset-devices` | Write an explicit paid cross-device reset marker (`chat/session`) to the Circle |
 | `/make`, `4 handoffs` | Turn a selected reply into an encrypted handoff (`Open -> Claimed -> Agent reported done -> Reviewed by you`) |
-| `/resume`, `/decision` | View last decision, active job, claimer, and evidence; append durable decisions to `memory/decisions` |
+| `/resume`, `/decision` | View last decision, active job, claimer, and evidence, and append durable decisions to `memory/decisions` |
 | `/dir [path]` | Grant read-only access to one folder for 1 turn by default, or detach back to Circle-only |
 | `/recovery` | Export or verify your versioned recovery file (`.octra.json`), or save Circle ID + password to macOS Keychain |
-| `/upgrade` | Check your Circle WASM version and upgrade to `octracloud-wasm/1.3` in place; migrate legacy vault records from 2 Wallets or 6 Secrets |
+| `/upgrade` | Check your Circle WASM version and upgrade to `octracloud-wasm/1.3` in place, and migrate legacy vault records from 2 Wallets or 6 Secrets |
 | `/cron` | Save routines, check honest runner status, or export VPS / Cloud Routine instructions |
 | `3 agents` -> `n` (`add your own (advanced)`) | Register any custom CLI or OpenAI-compatible harness + copyable self-setup init prompt |
 | `/playbook` | View or sync the compact `agents.md` work-and-wallet playbook shared with every agent |
@@ -196,9 +196,9 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 ## Privacy and approvals
 
-- Devnet deploys as `Scoped Circle · encrypted contents` (`scoped`) by default; Mainnet deploys as `Public Circle · encrypted contents` (`public`) by default (matching the mainnet WASM deploy rule) and rejects an incompatible explicit `--mainnet --privacy scoped` before funding. Save your recovery file (`.octra.json`) separately from your password and verify restore with `octra recovery verify <file>` before leaving the device. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
+- Devnet deploys as `Scoped Circle · encrypted contents` (`scoped`) by default. Mainnet deploys as `Public Circle · encrypted contents` (`public`) by default (matching the mainnet WASM deploy rule) and rejects an incompatible explicit `--mainnet --privacy scoped` before funding. Save your recovery file (`.octra.json`) separately from your password and verify restore with `octra recovery verify <file>` before leaving the device. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
 - A Circle stores end-to-end encrypted (AES-256-GCM) memory, decisions, handoffs and vault records. Your address, Circle ID, handle, operation timing, ciphertext sizes and record counts can be visible onchain. Archiving does not erase prior blockchain history.
-- Agents start in **Circle-only mode** by default. `Claude Code` (enforced via `--tools ""` and `--strict-mcp-config`) and `@local` enforce Circle-only today; unsupported CLI adapters block before dispatch unless you explicitly allow local tools or attach a folder with `/dir` (read-only 1 turn default). Replies generated under a `/dir` grant are flagged before forwarding to another cloud provider.
+- Agents start in **Circle-only mode** by default. `Claude Code` (enforced via `--tools ""` and `--strict-mcp-config`) and `@local` enforce Circle-only today. Unsupported CLI adapters block before dispatch unless you explicitly allow local tools or attach a folder with `/dir` (read-only 1 turn default). Replies generated under a `/dir` grant are flagged before forwarding to another cloud provider.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
 - The owner wallet protects vault entries and their metadata. The CLI leaves legacy entries locked by default. Run `octra security` for session and recovery guidance.
 - When joining a Circle as a member, verify the owner's address independently and pass it with `--owner <address>`. Member changes and key rotation require a Circle program that supports signed invitations. Updating the CLI leaves deployed programs unchanged.
@@ -214,7 +214,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 import { Rpc, NETWORKS, parseIntent } from 'octra-cli';
 
 const rpc = new Rpc(NETWORKS.devnet.rpc_url);
-const status = await rpc.call('octra_status', []);
+const status = await rpc.call('node_status', []);
 const intent = parseIntent('check balances');
 ```
 
@@ -236,10 +236,10 @@ octra do "check balances"
 octra circle info <circle_id>
 octra circle view <circle_id> get_meta
 octra circle call <circle_id> <method> --params '[...]'
-octra model set --circle <root_circle_id> --method infer --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --unit-price 1 --fee-cap 2000000000 --label qwen3-0.6b
+octra model set --circle <root_circle_id> --method infer --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --validator-set-hash <hex64> --unit-price 1 --fee-cap 2000000000 --label qwen3-0.6b
 octra model show
 octra compute --prompt "hello from octra"
-octra compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --params '[...]'
+octra compute <circle_id> <method> --graph-root <hex64> --model-root <hex64> --program-root <hex64> --executor-root <hex64> --validator-set-hash <hex64> --params '[...]'
 
 # Models, custom harnesses, and autonomous routines
 octra model show

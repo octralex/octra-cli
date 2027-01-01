@@ -1951,3 +1951,76 @@ test('v0.8.1 regression: TUI browseKey moves cursor with up/down/j/k/home/end ac
     assert.ok(Number.isInteger(app.cursor[tab]), `${tab} cursor must stay an integer, not NaN`);
   }
 });
+
+test('v0.8.1 Kirill regression: recovery export fails closed when workspaceVault is empty instead of writing a vault-less file', async t => {
+  const dir = withTempHome(t);
+  const wallet = generateWallet();
+  const otherWallet = generateWallet();
+  const circleId = generateWallet().address;
+  const otherVault = createVaultV2(otherWallet, 'other-passphrase-1234', { kdf: 'pbkdf2' });
+  const rpcFailClient = {
+    circleId,
+    rpcUrl: 'https://devnet.octrascan.io/rpc',
+    network: 'devnet',
+    handle: 'owner',
+    signer: { address: wallet.address, pubB64: wallet.public_key, privB64: wallet.private_key },
+    rpc: {
+      async viewJson() {
+        throw new RpcError('rpc offline');
+      }
+    }
+  };
+  const emptyVault = await workspaceVault(
+    rpcFailClient,
+    { circle_id: circleId, owner: otherWallet.address, vault_v2: otherVault },
+    'owner',
+    () => {}
+  );
+  assert.equal(emptyVault, '', 'passwordless lookup must skip cached vault from a different owner');
+  await assert.rejects(
+    () => workspaceRecovery(rpcFailClient, { circle_id: circleId }, 'devnet', 'owner', () => {}, circleId),
+    err => err instanceof AuthError && /no recovery file was written/i.test(err.message)
+  );
+
+  const outFile = path.join(dir, 'should-not-exist.octra.json');
+  const app = demoWorkspace();
+  app.demo = false;
+  app.network = 'devnet';
+  app.status = { circle_id: circleId, address: wallet.address, privacy_class: 'public' };
+  let showedSaved = false;
+  const actions = createActions(app, {
+    client: rpcFailClient,
+    open() {},
+    notify() {},
+    feed() {},
+    async pick() {
+      return 'export';
+    },
+    async ask() {
+      return outFile;
+    },
+    info(title) {
+      if (/saved/i.test(title)) showedSaved = true;
+    }
+  });
+  await assert.rejects(() => actions.submit('/recovery'), AuthError);
+  assert.equal(showedSaved, false, 'TUI /recovery export must not show success when vault is empty');
+  assert.equal(fs.existsSync(outFile), false, 'TUI /recovery export must not write file when vault is empty');
+
+  const withPassword = { ...rpcFailClient, password: 'fresh-password-1234' };
+  const synthesized = await workspaceRecovery(withPassword, { circle_id: circleId }, 'devnet', 'owner', () => {}, circleId);
+  assert.equal(openVaultV2(synthesized.vault_v2, 'fresh-password-1234').address, wallet.address);
+
+  const memberVault = createVaultV2(wallet, 'member-passphrase-1234', { kdf: 'pbkdf2' });
+  const memberCached = await workspaceVault(
+    { ...rpcFailClient, password: 'member-passphrase-1234' },
+    { circle_id: circleId, owner: otherWallet.address, vault_v2: memberVault },
+    'member',
+    () => {}
+  );
+  assert.equal(
+    memberCached,
+    memberVault,
+    'member with password must still read their own cached local vault when cfg.owner is circle owner'
+  );
+});

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'cli', 'cloud.js');
-const VERSION = '0.8.0';
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
 function environmentFor(home, extra = {}) {
   const env = { ...process.env, HOME: home, OCTRA_HOME: home, OCTRA_CLOUD_HOME: home };

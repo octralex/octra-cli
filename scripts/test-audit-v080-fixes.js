@@ -61,6 +61,7 @@ import { createWorkspace, joinWorkspace } from '../lib/wizard-setup.js';
 import { planEntry, shareNote } from '../lib/work-journal.js';
 import { checkoutFiles } from '../lib/workspace-ops.js';
 import { demoWorkspace } from '../lib/workspace.js';
+import { keyboard } from '../lib/tui-loop.js';
 import { connectWorkspace, lockSession } from '../cli/connection.js';
 import { chat as chatCmd } from '../cli/cmd-work.js';
 import { chatHeadSlot, createChatSyncEngine, loadChatSyncPolicy, saveChatSyncPolicy } from '../lib/chat-sync.js';
@@ -717,7 +718,8 @@ test('H12 & M10 & M11(devnet EVM wipe): wizard handle validation, joinWorkspace 
 test('M1, M4, L8: cli/cloud.mjs shim, octra-cli/rpc + client exports with Signer.fromFile, and OCTRA_SOCK in /tmp & 0755 dir', async t => {
   const ver = spawnSync(process.execPath, [path.join(ROOT, 'cli/cloud.mjs'), '--version'], { encoding: 'utf8', timeout: 10000 });
   assert.equal(ver.status, 0, ver.stderr);
-  assert.match(ver.stdout, /^octra 0\.8\.0/);
+  const pkgVer = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  assert.equal(ver.stdout.trim(), 'octra ' + pkgVer);
 
   const mcp = spawn(process.execPath, [path.join(ROOT, 'cli/cloud.mjs'), 'mcp-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => mcp.kill('SIGKILL'));
@@ -1902,4 +1904,50 @@ test('a11 Claude regressions: non-owner member primary wallet send/sign/balance 
   await actions.submit('@claude fix the password reset form validation');
   assert.match(reachedAgent, /claude/i);
   await assert.rejects(() => actions.submit('my password is foo'), /use \/secret for private values/);
+});
+
+test('v0.8.1 regression: TUI browseKey moves cursor with up/down/j/k/home/end across tabs with creation actions and activates + add wallet', () => {
+  const app = demoWorkspace();
+  let createdTab = '';
+  let loadedDetails = 0;
+  const noop = () => {};
+  const kb = keyboard(
+    app,
+    {
+      loadDetail: () => loadedDetails++,
+      activate: noop,
+      newItem: tab => (createdTab = tab),
+      refresh: noop,
+      submit: noop,
+      cycleAgent: noop,
+      setDefault: noop
+    },
+    { open: tab => (app.tab = tab), draw: noop, notify: noop, task: fn => fn(), dialog: noop, quit: noop, height: () => 30 }
+  );
+
+  app.tab = 'wallets';
+  app.wallets = [{ name: 'octra', chain: 'octra', is_primary: true }];
+  app.cursor.wallets = 0;
+  kb.browseKey({ name: 'down', text: '' });
+  assert.equal(app.cursor.wallets, 1, 'down arrow must move from primary wallet to + add wallet');
+  kb.browseKey({ name: 'enter', text: '' });
+  assert.equal(createdTab, 'wallets', 'enter on + add wallet must trigger newItem');
+  kb.browseKey({ name: 'up', text: '' });
+  assert.equal(app.cursor.wallets, 0, 'up arrow must return to primary wallet');
+  kb.browseKey({ name: 'text', text: 'j' });
+  assert.equal(app.cursor.wallets, 1, 'j must move down');
+  kb.browseKey({ name: 'text', text: 'k' });
+  assert.equal(app.cursor.wallets, 0, 'k must move up');
+  kb.browseKey({ name: 'end', text: '' });
+  assert.equal(app.cursor.wallets, 1, 'end must jump to + add wallet');
+  kb.browseKey({ name: 'home', text: '' });
+  assert.equal(app.cursor.wallets, 0, 'home must jump to row 0');
+  assert.ok(loadedDetails >= 6);
+
+  for (const tab of ['agents', 'handoffs', 'memory', 'secrets']) {
+    app.tab = tab;
+    app.cursor[tab] = 0;
+    kb.browseKey({ name: 'down', text: '' });
+    assert.ok(Number.isInteger(app.cursor[tab]), `${tab} cursor must stay an integer, not NaN`);
+  }
 });

@@ -556,8 +556,8 @@ test('v0.8.0 onboarding UX: back options navigate step-by-step and positive stan
       }
     }));
 
-    const script = [{ kind: 'menu', match: /choose network/, pick: 'back' }];
-    const mkCtx = actions => {
+    const script = [{ kind: 'ask', match: /name your workspace/, pick: null }];
+    const mkCtx = (actions, overrides = {}) => {
       let i = 0;
       const next = (kind, title, extra) => {
         const step = actions[i++];
@@ -587,30 +587,21 @@ test('v0.8.0 onboarding UX: back options navigate step-by-step and positive stan
           return next('menu', title, { opts, fields, subtitle, body, initial });
         },
         ask: async (title, extra = {}) => next('ask', title, extra),
-        secret: async (title, extra = {}) => next('secret', title, extra)
+        secret: async (title, extra = {}) => next('secret', title, extra),
+        ...overrides
       };
     };
 
-    // Choosing back on Step 1 returns to welcome
+    // Choosing back/Esc on Step 1 returns to welcome (defaulting to mainnet without a network chooser)
+    const escCtx = mkCtx(script);
     await assert.rejects(
-      () => createWorkspace(mkCtx(script)),
+      () => createWorkspace(escCtx),
       err => err.code === 'OCTRA_WELCOME'
     );
+    assert.equal(escCtx.net?.id, 'mainnet');
 
     // Step through create flow exercising back at every pre-deploy step, then click #1 through deploy & starter notes
     const createScript = [
-      {
-        kind: 'menu',
-        match: /choose network/,
-        assert: ({ opts, initial }) => {
-          assert.equal(initial, 0);
-          assert.equal(opts[0].value, 'devnet');
-          assert.ok(opts.some(o => o.value === 'back'));
-        },
-        pick: 'devnet'
-      },
-      { kind: 'ask', match: /name your workspace/, pick: null }, // Esc -> back to choose network
-      { kind: 'menu', match: /choose network/, pick: 'devnet' },
       { kind: 'ask', match: /name your workspace/, pick: 'alpha' },
       { kind: 'ask', match: /public handle/, pick: null }, // Esc -> back to name
       { kind: 'ask', match: /name your workspace/, assert: e => assert.equal(e.defaultValue, 'alpha'), pick: 'beta' },
@@ -709,7 +700,7 @@ test('v0.8.0 onboarding UX: back options navigate step-by-step and positive stan
         pick: 'seed'
       }
     ];
-    const created = await createWorkspace(mkCtx(createScript));
+    const created = await createWorkspace(mkCtx(createScript, { presetNetwork: 'devnet' }));
     assert.equal(created.circleId, childId);
 
     // 2. saveBridgeWallet: save in encrypted owner vault is #1 pre-selected
@@ -767,7 +758,7 @@ test('v0.8.0 onboarding UX: back options navigate step-by-step and positive stan
     );
     assert.equal(seeded, 3);
 
-    // 4. joinWorkspace step-by-step back navigation
+    // 4. joinWorkspace step-by-step back navigation (defaults directly to mainnet without choose-network screen)
     const joinScript = [
       {
         kind: 'menu',
@@ -779,17 +770,17 @@ test('v0.8.0 onboarding UX: back options navigate step-by-step and positive stan
         },
         pick: 'manual'
       },
-      { kind: 'menu', match: /choose network/, pick: 'devnet' },
       { kind: 'ask', match: /join a circle/, pick: childId },
       { kind: 'ask', match: /circle handle/, pick: null }, // back -> circle ID
-      { kind: 'ask', match: /join a circle/, assert: e => assert.equal(e.defaultValue, childId), pick: null }, // back -> network
-      { kind: 'menu', match: /choose network/, pick: 'back' }, // back -> restore or join
+      { kind: 'ask', match: /join a circle/, assert: e => assert.equal(e.defaultValue, childId), pick: null }, // back -> restore or join
       { kind: 'menu', match: /restore or join a circle/, pick: 'back' } // back -> welcome
     ];
+    const joinCtx = mkCtx(joinScript);
     await assert.rejects(
-      () => joinWorkspace(mkCtx(joinScript)),
+      () => joinWorkspace(joinCtx),
       err => err.code === 'OCTRA_WELCOME'
     );
+    assert.equal(joinCtx.net?.id, 'mainnet');
   } finally {
     if (prevHome === undefined) delete process.env.OCTRA_HOME;
     else process.env.OCTRA_HOME = prevHome;

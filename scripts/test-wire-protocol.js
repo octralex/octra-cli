@@ -44,6 +44,7 @@ const TIERS = {
     'chain_call',
     'wallet_propose_tx',
     'wallet_propose_sign',
+    'wallet_propose_privacy',
     'compute_propose',
     'wallet_proposals',
     'intent_run',
@@ -62,6 +63,7 @@ const TIERS = {
     'sync_keys',
     'encrypted_balance',
     'stealth_scan',
+    'privacy_exec',
     'chat_clear',
     'wallet_create',
     'wallet_import',
@@ -119,13 +121,13 @@ function expectValidation(raw) {
 }
 
 test('schema covers every dispatched operation with exact authentication tiers', () => {
-  assert.equal(OPS.length, 46);
+  assert.equal(OPS.length, 48);
   assert.deepEqual(Object.keys(OP_SCHEMAS).sort(), OPS.slice().sort());
   for (const [auth, ops] of Object.entries(TIERS)) {
     for (const op of ops) assert.equal(OP_SCHEMAS[op].auth, auth, op);
   }
-  assert.equal(TIERS.shared.length, 25);
-  assert.equal(TIERS.owner.length, 20);
+  assert.equal(TIERS.shared.length, 26);
+  assert.equal(TIERS.owner.length, 21);
 });
 
 test('minimal and fully populated valid envelopes pass for every operation', () => {
@@ -141,7 +143,7 @@ test('minimal and fully populated valid envelopes pass for every operation', () 
 });
 
 test('request versions, operations, request IDs, and top-level keys are strict', () => {
-  for (const v of [1, 2, 4, undefined, null, '3', true]) expectProtocol({ ...request(), v });
+  for (const v of [1, 2, 3, 5, undefined, null, '4', true]) expectProtocol({ ...request(), v });
   for (const op of ['unknown', '__proto__', 'constructor', 'toString', '', null, 3]) {
     expectProtocol(request(op));
   }
@@ -275,7 +277,7 @@ test('response versions, request IDs, frame kinds, and exact keys are enforced',
   assert.deepEqual(validateResponseEnvelope(ok, 'r'), { kind: 'ok', result: { value: 1 } });
   const failure = buildErrorResponse('r', new ValidationError('bad'));
   assert.deepEqual(validateResponseEnvelope(failure, 'r'), { kind: 'error', error: { code: 'ERR_VALIDATION', message: 'bad' } });
-  for (const v of [1, 2, 4, undefined, null, '3']) {
+  for (const v of [1, 2, 3, 5, undefined, null, '4']) {
     expectError(() => validateResponseEnvelope({ ...ok, v }, 'r'), ProtocolError, 'ERR_PROTOCOL');
   }
   for (const req_id of ['other', 1, null, undefined]) {
@@ -290,9 +292,9 @@ test('response versions, request IDs, frame kinds, and exact keys are enforced',
     { ...failure, error: Object.create(null) },
     { ...failure, error: { code: 1, message: 'bad' } },
     { ...failure, error: { code: 'E' } },
-    { v: 3, req_id: 'r', ok: true, result: null, progress: { confirmed: 1, stage: 'context', part: 1, total: 1 } },
-    { v: 3, req_id: 'r' },
-    { v: 3, req_id: 'r', ok: 'true' }
+    { v: SESSION_PROTOCOL, req_id: 'r', ok: true, result: null, progress: { confirmed: 1, stage: 'context', part: 1, total: 1 } },
+    { v: SESSION_PROTOCOL, req_id: 'r' },
+    { v: SESSION_PROTOCOL, req_id: 'r', ok: 'true' }
   ];
   for (const raw of badFrames) {
     expectError(() => validateResponseEnvelope(raw, 'r', { allowProgress: true }), ProtocolError, 'ERR_PROTOCOL');

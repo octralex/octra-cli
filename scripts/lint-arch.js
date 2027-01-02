@@ -6,9 +6,10 @@ import * as espree from 'espree';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MAX_LINES = 400;
-const MAX_TOTAL_SOURCE_LINES = 20800;
+const MAX_TOTAL_SOURCE_LINES = 30150;
 const ALLOWED_MJS = new Set(['cli/cloud.mjs']);
 const EXPECTED_WASM_SHA256 = 'b9a40c865741e13373b56b8e043d2a00462557fbadb07715dea46123c0e13fdf';
+const EXPECTED_PVAC_WASM_SHA256 = 'c78f73b34f775385d6b63ba49833d3fb3f1ef951ef4b631df2ebf3acb68bbee2';
 
 const FORBIDDEN_PURE_BUILTINS = new Set([
   'fs',
@@ -33,13 +34,13 @@ const PURE_BASENAME_PATTERNS = [
   /^crypto(-.*)?\.js$/,
   /^chains(-.*)?\.js$/,
   /^ssrf\.js$/,
-  /^rpc-(core|signer)\.js$/,
+  /^rpc-(core|signer|tx)\.js$/,
   /^client(-.*)?\.js$/,
   /^chat-sync-merge\.js$/,
   /^compute(-.*)?\.js$/,
   /^intents(-.*)?\.js$/,
   /^wallets(-.*)?\.js$/,
-  /^octra-privacy\.js$/,
+  /^octra-privacy(-.*)?\.js$/,
   /^wire-protocol\.js$/,
   /^errors\.js$/,
   /^networks\.js$/,
@@ -48,7 +49,11 @@ const PURE_BASENAME_PATTERNS = [
   /^octra-docs\.js$/,
   /^bridge-abi\.js$/,
   /^agent-names\.js$/,
-  /^handoff-markdown\.js$/
+  /^handoff-markdown\.js$/,
+  /^local-store-format\.js$/,
+  /^settings-schema\.js$/,
+  /^chat-format\.js$/,
+  /^octra-price\.js$/
 ];
 
 function isPureModule(rel) {
@@ -213,6 +218,11 @@ function main() {
     .update(fs.readFileSync(path.join(ROOT, 'dist/agent-cloud.wasm')))
     .digest('hex');
   if (wasmSha !== EXPECTED_WASM_SHA256) errors.push(`dist/agent-cloud.wasm SHA-256 drift: ${wasmSha}`);
+  const pvacSha = crypto
+    .createHash('sha256')
+    .update(fs.readFileSync(path.join(ROOT, 'dist/pvac.wasm')))
+    .digest('hex');
+  if (pvacSha !== EXPECTED_PVAC_WASM_SHA256) errors.push(`dist/pvac.wasm SHA-256 drift: ${pvacSha}`);
 
   const sourceFiles = allFiles.filter(
     f => f === 'index.js' || (f.startsWith('lib/') && f.endsWith('.js')) || (f.startsWith('cli/') && f.endsWith('.js'))

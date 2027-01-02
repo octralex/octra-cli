@@ -51,6 +51,7 @@ import {
   fetchOctraEncryptedBalance,
   scanAllStealthOutputs,
   scanOctraStealthOutputs,
+  stealthSharedSecret,
   submitPvacAction,
   x25519SharedSecret
 } from '../lib/octra-privacy.js';
@@ -619,7 +620,7 @@ test('CO-04: compute guards, PVAC negative/URL guards, stealth cursor ProtocolEr
   const eph = crypto.generateKeyPairSync('x25519');
   const ephPubRaw = eph.publicKey.export({ type: 'spki', format: 'der' }).subarray(-32);
   const myXsk = ed25519SeedToX25519Private(wStealth.private_key);
-  const shared = x25519SharedSecret(myXsk, ephPubRaw);
+  const shared = stealthSharedSecret(myXsk, ephPubRaw);
   const tag = computeStealthTag(shared);
   const nonce = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', shared, nonce);

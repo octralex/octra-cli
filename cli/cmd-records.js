@@ -5,6 +5,7 @@ import path from 'node:path';
 import { checkoutNote, createCheckout, refreshCheckout, syncCheckout } from '../lib/git-checkout.js';
 import { showTable } from '../lib/cli-output.js';
 import { previewHandoff, sourceFile } from '../lib/records.js';
+import { loadLocalConfig } from '../lib/session.js';
 const isHandoff = pos => ['handoff', 'hf'].includes(pos[0]);
 const want = (value, what) => {
   if (typeof value !== 'string' || !value.trim()) invalid(what + ' required');
@@ -32,7 +33,15 @@ export function markdownCommand(pos, opts) {
   const source = sourceFile(filename);
   const file = filename === '-' ? '' : path.join(path.basename(path.dirname(filename)), path.basename(filename));
   const [to, archive] = [opts.to === undefined ? '' : want(opts.to, 'recipient'), Boolean(opts.archive)];
-  const options = { filename: file, to, archive, private: Boolean(opts.private), expandOnce: opts['expand-once'] === true };
+  const localMode = !opts.circle && loadLocalConfig().workspace_mode === 'local';
+  const options = {
+    filename: file,
+    to,
+    archive,
+    private: Boolean(opts.private),
+    expandOnce: opts['expand-once'] === true,
+    ...(localMode && { workspaceMode: 'local' })
+  };
   const plan = previewHandoff(source, options);
   if (pos[1] === 'preview' || !opts.save) {
     (opts.json ? json : showImportPlan)(plan);

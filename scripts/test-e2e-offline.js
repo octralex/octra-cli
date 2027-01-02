@@ -296,7 +296,7 @@ test('an owner session requires explicit authorization even without a supplied t
   t.after(() => server.close());
   const ping = await pingSession(socket);
   assert.equal(ping.owner_token_required, true);
-  assert.equal(ping.session_protocol, 3);
+  assert.equal(ping.session_protocol, 4);
   assert.ok(server.ownerToken);
   assert.ok(!JSON.stringify([ping, server]).includes(server.ownerToken));
   const gated = {
@@ -509,7 +509,7 @@ test('custom RPC preserves explicit mainnet label and wizard confirms deploy saf
   process.env.PATH = emptyBin;
   try {
     const cfgPath = path.join(tmpHome, 'config.json');
-    const answers = ['1', '1', '', '', '1', '1', '1', '', '2', '', '2'];
+    const answers = ['2', '1', '', '', '1', '1', '1', '', '2', '', '2'];
     let idx = 0;
     t.mock.method(readline, 'createInterface', () => ({
       close() {},
@@ -671,10 +671,11 @@ test('custom RPC network validation rejects mismatched, empty, or unreachable ch
   ]) {
     const stop = new Error('reached funding prompt');
     let reached = false;
+    let q = 0;
     t.mock.method(readline, 'createInterface', () => ({
       close() {},
       question(_, cb) {
-        cb('');
+        cb(q++ === 0 ? '2' : '');
       }
     }));
     t.mock.method(console, 'log', line => {

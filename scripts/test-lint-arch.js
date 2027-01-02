@@ -26,6 +26,11 @@ function makeFixture(t) {
   fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(root, 'node_modules'), 'dir');
   fs.copyFileSync(path.join(ROOT, 'scripts/lint-arch.js'), path.join(root, 'scripts/lint-arch.js'));
   fs.copyFileSync(path.join(ROOT, 'dist/agent-cloud.wasm'), path.join(root, 'dist/agent-cloud.wasm'));
+  fs.copyFileSync(path.join(ROOT, 'dist/pvac.wasm'), path.join(root, 'dist/pvac.wasm'));
+  if (process.platform !== 'win32') {
+    fs.chmodSync(path.join(root, 'dist/agent-cloud.wasm'), 0o644);
+    fs.chmodSync(path.join(root, 'dist/pvac.wasm'), 0o644);
+  }
   const exports = Object.fromEntries(
     ['.', ...Array.from({ length: 10 }, (_, i) => `./export-${i}`)].map(key => [key, './index.js'])
   );
@@ -185,8 +190,9 @@ test('lint-arch catches WASM SHA-256 drift', t => {
     t,
     root => {
       fs.writeFileSync(path.join(root, 'dist/agent-cloud.wasm'), Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1]));
+      fs.writeFileSync(path.join(root, 'dist/pvac.wasm'), Buffer.from([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1]));
     },
-    [/dist\/agent-cloud\.wasm SHA-256 drift:/]
+    [/dist\/agent-cloud\.wasm SHA-256 drift:/, /dist\/pvac\.wasm SHA-256 drift:/]
   );
 });
 

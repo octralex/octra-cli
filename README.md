@@ -38,7 +38,7 @@ The external bridge lets you use your existing wallet. The optional direct bridg
 
 Before you ask an agent for setup help, review what it will receive and whether it can use local tools. Keep passwords, private keys and recovery files out of questions. During setup you can connect signed-in agents. Use **3 agents** later to sign in, connect another provider or open its CLI.
 
-Workspace agents default to Circle-only access. Unsupported adapters are blocked until you choose an agent with enforced Circle-only access or explicitly allow local tools. Use `/dir` to grant read-only access to one folder for one turn by default.
+In encrypted Circles, workspace agents default to Circle-only access (unsupported adapters block until you choose an agent with enforced Circle-only access or explicitly allow local tools, and `/dir` grants read-only access to one folder for one turn by default). In local workspaces on this device, connected CLI agents run directly while still enforcing `owner-only`/`env-only` secrets, `OCTRA_WORKSPACE` pinning, and owner approvals.
 
 ## Shared chat, encrypted sync, Make handoff, and Resume work
 
@@ -198,7 +198,7 @@ The full-screen interface uses Octra blue, white text and yellow selections. It 
 
 - Devnet deploys as `Scoped Circle · encrypted contents` (`scoped`) by default. Mainnet deploys as `Public Circle · encrypted contents` (`public`) by default (matching the mainnet WASM deploy rule) and rejects an incompatible explicit `--mainnet --privacy scoped` before funding. Save your recovery file (`.octra.json`) separately from your password and verify restore with `octra recovery verify <file>` before leaving the device. Shard rollover (`octra rollover`) currently supports verified `public` Circles only and refuses non-public or unverified Circles before changing Circle state.
 - A Circle stores end-to-end encrypted (AES-256-GCM) memory, decisions, handoffs and vault records. Your address, Circle ID, handle, operation timing, ciphertext sizes and record counts can be visible onchain. Archiving does not erase prior blockchain history.
-- Agents start in **Circle-only mode** by default. `Claude Code` (enforced via `--tools ""` and `--strict-mcp-config`) and `@local` enforce Circle-only today. Unsupported CLI adapters block before dispatch unless you explicitly allow local tools or attach a folder with `/dir` (read-only 1 turn default). Replies generated under a `/dir` grant are flagged before forwarding to another cloud provider.
+- In encrypted Circles, agents start in **Circle-only mode** by default (`Claude Code` enforced via `--tools ""` and `--strict-mcp-config`, plus `@local`). Unsupported CLI adapters block before dispatch unless you explicitly allow local tools or attach a folder with `/dir` (read-only 1 turn default), and replies under `/dir` are flagged before forwarding to another cloud provider. In local workspaces on this device, connected CLI agents run directly without the Circle-only gate while still enforcing `owner-only`/`env-only` secret policies, `OCTRA_WORKSPACE` pinning, and owner transaction approvals.
 - **owner-only** is the default. **env-only** passes a value to a subprocess with `octra exec`. **agent-readable** explicitly allows agents to read a value. Lists show metadata. The interactive reveal closes after 20 seconds or immediately on Esc. Screen recordings can retain visible values.
 - The owner wallet protects vault entries and their metadata. The CLI leaves legacy entries locked by default. Run `octra security` for session and recovery guidance.
 - When joining a Circle as a member, verify the owner's address independently and pass it with `--owner <address>`. Member changes and key rotation require a Circle program that supports signed invitations. Updating the CLI leaves deployed programs unchanged.
@@ -257,11 +257,13 @@ octra recovery verify ~/.octra/recovery-mainnet-<circle>.octra.json
 octra join --recovery ~/.octra/recovery-mainnet-<circle>.octra.json
 octra resume
 
-# Octra privacy (public + encrypted balance, stealth scan) & chat resets
-octra encrypt
-octra decrypt
-octra stealth
+# Octra native PVAC-HFHE privacy (auto-decrypted balance, encrypt, decrypt, stealth, claim) & chat resets
+octra encrypt 1
+octra decrypt 1
+octra stealth 1 --to <oct_addr|wallet|handle>
 octra claim
+octra claim --scan
+octra encrypt --refresh
 octra clear
 octra reset-devices
 octra chat sync status

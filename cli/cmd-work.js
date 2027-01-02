@@ -16,6 +16,8 @@ import { portalSelect } from '../lib/portal.js';
 import { CIRCLE_RE } from '../lib/crypto.js';
 import * as sync from '../lib/chat-sync.js';
 export async function files({ isAgentSubprocess, opts, activeSock, unlockDirect, session, pos, prepared }) {
+  if (['checkout', 'push'].includes(pos[0]) && cli.resolveTarget(opts).workspaceMode === 'local')
+    helpers.invalid('requires an encrypted onchain Circle. run "octra backup"');
   const runWorkspace = async req => {
     if (isAgentSubprocess || opts['as-agent']) helpers.invalid('workspace files require a personal octra session', AuthError);
     if (req.options?.expandOnce && activeSock)
@@ -81,8 +83,9 @@ export async function resume({ callOp, activeSock, opts, session }) {
   const jobs = () => callOp('handoff_list', query);
   const [charter, decisions, hfRes] = await Promise.all([readNote('memory/charter'), readNote('memory/decisions'), jobs()]);
   const [memory, handoffs, details] = [[charter, decisions].filter(Boolean), hfRes?.handoffs || [], new Map()];
-  const circleId = activeSock?.circle_id || cli.resolveTarget(opts).circleId;
-  const reviews = circleId ? loadHandoffReviews(circleId) : {};
+  const target = cli.resolveTarget(opts);
+  const wsId = activeSock?.workspace_id || activeSock?.circle_id || target.workspaceId || target.circleId;
+  const reviews = wsId ? loadHandoffReviews(wsId) : {};
   const top = summarizeResumeWork({ handoffs, handoffReviews: reviews }).primaryJob?.raw;
   const unavailable = key => err => cli.warn(key + ' unavailable: ' + errorMessage(err));
   if (top && (top.notes || top.status === 'done')) {
@@ -160,7 +163,8 @@ export async function chat({ pos, opts, activeSock }) {
   const sub = pos[1] || 'sync';
   if (sub !== 'sync') helpers.invalid('usage: octra chat sync [status|enable|pause|resume|off|memory-only|cap <oct>|now]');
   const action = (pos[2] || 'status').toLowerCase();
-  const { cfg, network, circleId } = cli.resolveTarget(opts);
+  const { cfg, network, circleId, workspaceMode } = cli.resolveTarget(opts);
+  if (workspaceMode === 'local') helpers.invalid('requires an encrypted onchain Circle. run "octra backup"');
   if (!CIRCLE_RE.test(circleId)) helpers.invalid('no circle configured (run "octra init" or "octra join --circle <oct...>")');
   const scope = { network, circleId, owner: activeSock?.address || (cfg.circle_id === circleId ? cfg.owner || '' : '') };
   const pol = sync.loadChatSyncPolicy(scope);
@@ -228,18 +232,23 @@ export async function chat({ pos, opts, activeSock }) {
   helpers.invalid(`unknown chat sync subcommand: ${action}`);
 }
 export async function clear({ opts, activeSock }) {
-  const { cfg, network, circleId } = cli.resolveTarget(opts);
+  const { cfg, network, workspaceMode, workspaceId, circleId } = cli.resolveTarget(opts);
+  const wsId = activeSock?.workspace_id || activeSock?.circle_id || workspaceId || circleId || '';
   const owner = activeSock?.address || (cfg.circle_id === circleId ? cfg.owner || '' : '');
-  if (circleId) {
-    clearChatHistory(circleId);
-    sync.markCliLocalClear({ network, circleId, owner });
+  if (wsId) {
+    clearChatHistory(wsId);
+    if (workspaceMode !== 'local' && circleId) sync.markCliLocalClear({ network, circleId, owner });
   }
-  const note = 'local chat cleared (0 OCT). use "octra reset-devices" to write a cross-device circle reset marker.';
-  return { ok: true, scope: 'device-local', cost_oct: '0', circle_id: circleId || null, note };
+  const note =
+    workspaceMode === 'local'
+      ? 'local chat cleared (0 OCT).'
+      : 'local chat cleared (0 OCT). use "octra reset-devices" to write a cross-device circle reset marker.';
+  return { ok: true, scope: 'device-local', cost_oct: '0', workspace_id: wsId || null, circle_id: circleId || null, note };
 }
 export async function resetDevices({ callOp, opts, activeSock }) {
   const res = await callOp('chat_clear', { agent: opts.agent || 'owner' }, syncChatReset);
-  const circleId = activeSock?.circle_id || cli.resolveTarget(opts).circleId;
-  if (circleId && !res?.checked) clearChatHistory(circleId);
+  const target = cli.resolveTarget(opts);
+  const wsId = activeSock?.workspace_id || activeSock?.circle_id || target.workspaceId || target.circleId;
+  if (wsId && !res?.checked) clearChatHistory(wsId);
   return res;
 }

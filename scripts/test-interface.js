@@ -480,10 +480,10 @@ test('signing, approvals and a reveal require confirmation, and note edits keep 
   assert.equal(edits.slot, old.slot);
 });
 
-test('first-run option 3 opens the offline preview without creating state', () => {
+test('first-run option 4 in line-mode REPL opens the offline preview without creating state', () => {
   const dir = fs.mkdtempSync(path.join(home, 'first-'));
-  const res = spawnSync(process.execPath, [cli, 'init'], {
-    input: '3\n',
+  const res = spawnSync(process.execPath, [cli, 'init', '--repl'], {
+    input: '4\n',
     env: { HOME: dir, TERM: 'dumb', PATH: '' },
     encoding: 'utf8',
     timeout: 3000
@@ -890,7 +890,7 @@ test('setup choices and the masked unlock field fit at every tested size and pal
         if (t.ascii) assert.doesNotMatch(plain(output), /[^\x00-\x7f]/);
         if (w < 20 || h < 7) continue;
         if (mode === 'setup') {
-          assert.ok(plain(output).includes('explore offline'));
+          assert.ok(plain(output).includes('explore offline') || plain(output).includes('demo'));
           assert.ok(plain(output).includes(t.arrow));
         } else {
           assert.doesNotMatch(output, /private|sample/);
@@ -906,9 +906,10 @@ test('the header keeps critical state and exposes additional context at wider si
   const t = theme({ COLORTERM: 'truecolor' }, true, true);
   const app = demoWorkspace();
   const output = w => plain(frame(app, t, w, 24).join('\n'));
-  assert.match(output(79), /1 home.*2 wallets.*3 agents.*4 handoffs.*5 memory.*6 secrets.*7 approvals \(1\)/);
+  assert.match(output(96), /1 home.*2 wallets.*3 agents.*4 handoffs.*5 memory.*6 secrets.*7 approvals \(1\).*8 settings/);
+  assert.match(output(79), /home.*wallets.*agents.*handoffs.*memory.*secrets.*approvals \(1\).*settings/);
   const mono = theme({ NO_COLOR: '1', OCTRA_ASCII: '1' }, true, true);
-  assert.match(frame(app, mono, 79, 24).join('\n'), /\[1 home\].*7 approvals/);
+  assert.match(frame(app, mono, 96, 24).join('\n'), /\[1 home\].*7 approvals.*8 settings/);
   assert.match(output(79), /devnet.*offline preview/);
   assert.match(output(79), /38\.24 OCT/);
   assert.match(output(79), /\/send.*\/receive/);
@@ -1925,7 +1926,8 @@ test('newer wallet history survives an older inline response and a later refresh
   await a.submit('/history octra');
   earlier({ transactions: [{ hash: 'old' }] });
   await delay(0);
-  assert.equal(app.txHistory.get('octra').transactions[0].hash, 'new');
+  const { getWalletCache } = await import('../lib/workspace.js');
+  assert.equal(getWalletCache(app, app.txHistory, app.wallets[0]).transactions[0].hash, 'new');
   app.txHistory.clear();
   a.loadDetail();
   app.txHistory.clear();
@@ -2040,10 +2042,10 @@ test('v0.5.0 slash commands are alphabetical with zero agents, agents stay fixed
     labels,
     [...labels].sort((a, b) => a.localeCompare(b))
   );
-  for (const agentCmd of ['claude', 'codex', 'kimi', 'antigravity', 'agy', 'local', 'onchain']) {
+  for (const agentCmd of ['claude', 'codex', 'kimi', 'antigravity', 'agy', 'onchain']) {
     assert.ok(!labels.includes(agentCmd), 'unexpected agent slash command: ' + agentCmd);
   }
-  for (const privCmd of ['encrypt', 'decrypt', 'stealth', 'claim', 'clear', 'new', 'cron', 'model']) {
+  for (const privCmd of ['encrypt', 'decrypt', 'stealth', 'claim', 'clear', 'new', 'cron', 'model', 'do', 'local']) {
     assert.ok(labels.includes(privCmd), 'missing slash command: ' + privCmd);
   }
 
@@ -2728,7 +2730,11 @@ test('home desktop fills full terminal consistently with other tabs and wallets 
     assert.ok(pubRow && /public balance\s+38\.24 OCT/.test(pubRow), 'public balance inline at ' + w + 'x' + h);
     const encRow = walletRows.find(r => r.includes('encrypted') && r.includes('0 OCT'));
     assert.ok(encRow, 'encrypted balance inline at ' + w + 'x' + h);
-    assert.equal(pubRow.indexOf('38.24 OCT'), encRow.indexOf('0 OCT'), 'wallet values align on same column at ' + w + 'x' + h);
+    assert.equal(
+      pubRow.lastIndexOf('38.24 OCT'),
+      encRow.lastIndexOf('0 OCT'),
+      'wallet values align on same column at ' + w + 'x' + h
+    );
   }
 });
 
@@ -3068,14 +3074,10 @@ test('portal layout avoids collisions/clipping, keeps inputs in full-screen port
     assert.equal(joined.includes(';'), false, 'no semicolons in welcome at ' + w + 'x' + h);
     assert.match(
       joined,
-      /create or resume workspace\s{3,}generate or import a wallet/,
+      /create local workspace\s{3,}free, instant, encrypted on this device/,
       'gap between label and detail at ' + w + 'x' + h
     );
-    assert.match(
-      joined,
-      /restore or join a circle\s{3,}recovery file or circle ID \+ password/,
-      'unclipped detail at ' + w + 'x' + h
-    );
+    assert.match(joined, /restore or join\s{3,}encrypted backup file or circle password/, 'unclipped detail at ' + w + 'x' + h);
     for (const row of welcome) assert.ok(width(row) <= w, 'welcome width within ' + w);
   }
 
@@ -3604,12 +3606,11 @@ test('short welcome and portrait confirmation spend spare rows on separated choi
   for (const env of [modes[0], { NO_COLOR: '1', OCTRA_ASCII: '1' }]) {
     const t = theme(env, true, true);
     const welcome = portalFrame({ mode: 'setup', choice: 0 }, t, 39, 12).map(plain);
-    const first = welcome.findIndex(line => line.includes('create or resume'));
+    const first = welcome.findIndex(line => line.includes('create local'));
     assert.ok(first > 0);
-    assert.equal(welcome[first + 1].trim(), '');
+    assert.match(welcome[first + 1], /create encrypted/);
     assert.match(welcome[first + 2], /restore or join/);
-    assert.equal(welcome[first + 3].trim(), '');
-    assert.match(welcome[first + 4], /explore offline/);
+    assert.match(welcome[first + 3], /explore offline/);
     const fields = reviewFields(app.approvals[0]);
     const options = [{ label: 'cancel' }, { label: 'reject', value: 'reject' }, { label: 'sign and send' }];
     let top;

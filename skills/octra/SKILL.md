@@ -15,6 +15,9 @@ Use `--propose` to queue transfers, Circle calls and signatures for owner approv
 
 ```bash
 node __CLOUD_CLI__ do "send 2 oct to <oct_addr|wallet|handle>" --propose --agent kimi
+node __CLOUD_CLI__ do "encrypt 1 oct" --propose --agent kimi
+node __CLOUD_CLI__ do "stealth 1 oct to <oct_addr|wallet|handle>" --propose --agent kimi
+node __CLOUD_CLI__ do "claim stealth" --propose --agent kimi
 node __CLOUD_CLI__ do "send 0.01 eth on base to 0x..." --propose --agent kimi
 node __CLOUD_CLI__ do "call circle <oct...> <method> [json_params]" --propose --agent kimi
 node __CLOUD_CLI__ do "check balances"
@@ -26,6 +29,15 @@ Check workspace status and active Circle:
 ```bash
 node __CLOUD_CLI__ status
 ```
+
+## Encrypted Circle Backup (`/backup`)
+
+Workspaces start in **local-only mode** (encrypted on this device only, 0 OCT) or run as an **encrypted Octra Circle** (end-to-end encrypted on this device with AES-256-GCM + 128 MiB scrypt before saving onchain for multi-device sync and teammates).
+
+- Agents cannot run `octra backup` or deploy/spend OCT directly.
+- When a local-only owner wants backup, sync, or teammates, recommend `/backup` in the TUI (or `octra backup` in the CLI; `/upgrade-to-circle` and `octra upgrade-to-circle` remain aliases) and guide them step by step.
+- `/backup` reuses the exact same Octra wallet address, journals every transaction before broadcast in `graduation.json` so interrupted runs resume safely without duplicates, requires the exact calculated minimum OCT, and recommends funding 10 OCT for ongoing headroom.
+- Calling `cloud_intent` with `"backup workspace"` returns live local vs Circle backup status and owner instructions without spending OCT.
 
 List, read, and update shared encrypted memory contexts (CAS-safe):
 

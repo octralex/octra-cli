@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createInterface } from 'node:readline';
 import { circleRemote, fetchGit, gitWorkspace, pushGit } from '../lib/git-checkout.js';
-import { pingSession, sessionCall } from '../lib/session.js';
+import { pingSession, sessionCall, SESSION_PROTOCOL } from '../lib/session.js';
 import { clean, withSaveProgress } from '../lib/terminal-input.js';
 import { AuthError, ProtocolError, SessionError, ValidationError, errorMessage } from '../lib/errors.js';
 const main = 'refs/heads/main';
@@ -11,7 +11,9 @@ async function serve() {
   if (process.env.OCTRA_AGENT || process.env.OCTRA_CLOUD_AGENT) throw new AuthError('use a personal terminal for circle git');
   const session = await pingSession();
   if (!session?.unlocked) throw new SessionError('unlock this circle with octra unlock');
-  if (session.session_protocol !== 3) throw new SessionError('run octra lock and reopen octra');
+  if (session.session_protocol !== SESSION_PROTOCOL) throw new SessionError('run octra lock and reopen octra');
+  if (session.workspace_mode === 'local')
+    throw new ValidationError('git-remote-octra requires an encrypted onchain Circle. run "octra backup"');
   const owner_token = process.env.OCTRA_OWNER_TOKEN;
   if (!owner_token) throw new AuthError('Git requires an owner-authorized session. Use octra checkout in a personal terminal.');
   const run = req =>

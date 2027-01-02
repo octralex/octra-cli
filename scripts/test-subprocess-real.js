@@ -232,11 +232,11 @@ test('live Unix socket daemon roundtrips compute proposals and rejects legacy v2
     };
     const server = await startSessionServer(client, { sockPath, ttlSec: 120, writePid: false });
     try {
-      assert.equal(SESSION_PROTOCOL, 3);
+      assert.equal(SESSION_PROTOCOL, 4);
       assert.equal(fs.statSync(sockPath).mode & 0o777, 0o600);
       const ping = await sessionCall('ping', {}, sockPath);
       assert.equal(ping.unlocked, true);
-      assert.equal(ping.session_protocol, 3);
+      assert.equal(ping.session_protocol, SESSION_PROTOCOL);
       const status = await sessionCall('status', {}, sockPath);
       assert.equal(status.info.name, 'Subprocess fixture');
       const spec = {

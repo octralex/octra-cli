@@ -1,19 +1,20 @@
+import { shutdownPvacWorkers } from '../lib/pvac-wasm.js';
 import { invalid, isPresent, matchesWorkspace, walletFields } from '../lib/ui-helpers.js';
 import * as cli from './parse.js';
 import * as sessionApi from '../lib/session.js';
 import { getAgentModel } from '../lib/models.js';
+import { loadSettings } from '../lib/settings.js';
 import { parseLocalModelConfig, runLocalModelTurn } from '../lib/local-model.js';
 import { ProtocolError, AuthError, errorMessage } from '../lib/errors.js';
 import { isReservedSystemSlot } from '../lib/agent-names.js';
-import { setTimeout as delay } from 'node:timers/promises';
-import { spawn } from 'node:child_process';
-import { childEnvironment } from '../lib/process-env.js';
 import { generateWallet } from '../lib/crypto.js';
 import { writeExclusive } from '../lib/fs-safe.js';
 import { signatureReview, tryParseIntent, executeIntent, findWallet } from '../lib/intents.js';
 import { normalizeChain, explorerAddressUrl } from '../lib/wallets.js';
-import { pvacRequirementMessage, scanAllStealthOutputs } from '../lib/octra-privacy.js';
-import { NETWORKS } from '../lib/networks.js';
+import { matchesWorkspaceId } from '../lib/daemon-local.js';
+import { NETWORKS, resolveNetwork } from '../lib/networks.js';
+import { privacySpin, privateBalance, runOwnerPrivacyExec } from './cmd-privacy.js';
+export { privateBalance };
 function privateWrite(op, params) {
   if (op === 'handoff_create') return params.isPrivate || params.private || String(params.toAgent).toLowerCase() === 'local';
   if (op !== 'ctx_put') return false;
@@ -52,25 +53,51 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
   const activeSock = !useDirect || queueOperation ? await sessionApi.pingSession() : null;
   if (client && activeSock && !matchesWorkspace(activeSock, client)) throw new AuthError('session workspace changed');
   if (activeSock && cmd !== 'circle') {
-    const { circleId, rpcUrl } = cli.resolveTarget(clientOpts);
-    const endpointSelected = cli.requestRpc(clientOpts) || cli.requestedNetwork(opts);
-    const circleSelected = cmd !== 'compute' && (opts.circle || process.env.OCTRA_CIRCLE || process.env.OCTRA_CLOUD_CIRCLE);
-    if ((circleSelected && activeSock.circle_id !== circleId) || (endpointSelected && activeSock.rpc_url !== rpcUrl))
+    const { workspaceId, circleId, rpcUrl, network: wantNet } = cli.resolveWorkspace(clientOpts);
+    const netSelected = cli.requestedNetwork(opts) || cli.envNetwork();
+    const endpointSelected = cli.requestRpc(clientOpts) || netSelected;
+    const wantId = workspaceId || circleId || '';
+    const netMismatch = Boolean(netSelected && activeSock.network && activeSock.network !== wantNet);
+    if (
+      (wantId && !matchesWorkspaceId(activeSock, wantId)) ||
+      (endpointSelected && (activeSock.rpc_url !== rpcUrl || netMismatch))
+    ) {
+      const kind = activeSock.workspace_mode === 'local' ? 'workspace' : 'circle';
       throw new AuthError(
-        'agent session is open on a different circle or endpoint. run octra unlock for the intended workspace.'
+        `agent session is open on a different ${kind} or endpoint. run octra lock or octra unlock for the intended workspace.`
       );
+    }
   }
   let ownerToken = isAgentSubprocess ? '' : process.env.OCTRA_OWNER_TOKEN || '';
-  const sharedOps = cli.words`ctx_list ctx_get ctx_put handoff_list handoff_get handoff_create handoff_claim handoff_note handoff_status intent_run`;
-  const ownerOps = cli.words`lock circle_view circle_info workspace_record ctx_raw member_list member_add profile_update sync_keys secret_list secret_get secret_put wallet_create wallet_import cron_record_run wallet_add_watch wallet_approve wallet_reject compute_propose withdraw chat_clear stealth_scan encrypted_balance`;
+  const sharedOps = cli.words`ctx_list ctx_get ctx_put handoff_list handoff_get handoff_create handoff_claim handoff_note handoff_status intent_run wallet_propose_privacy wallet_proposals`;
+  const ownerOps = cli.words`lock circle_view circle_info workspace_record ctx_raw member_list member_add profile_update sync_keys secret_list secret_get secret_put wallet_create wallet_import cron_record_run wallet_add_watch wallet_approve wallet_reject compute_propose withdraw chat_clear stealth_scan encrypted_balance privacy_exec`;
+  const directOpts = activeSock
+    ? {
+        ...clientOpts,
+        mainnet: undefined,
+        devnet: undefined,
+        network: ['mainnet', 'devnet'].includes(activeSock.network) ? activeSock.network : '',
+        rpc: activeSock.rpc_url || '',
+        ...(activeSock.workspace_mode === 'local'
+          ? { workspace: activeSock.workspace_id, circle: undefined }
+          : { circle: activeSock.circle_id || activeSock.workspace_id, workspace: undefined })
+      }
+    : clientOpts;
   let directPending = client ? Promise.resolve(client) : null;
-  const unlockDirect = promptLabel => (directPending ||= cli.getUnlockedClient(clientOpts, promptLabel));
-  const session = async (op, params = {}, onProgress) => {
+  const unlockDirect = promptLabel => (directPending ||= cli.getUnlockedClient(directOpts, promptLabel));
+  const session = async (op, params = {}, onProgress, timeoutMs) => {
     const personal = !isAgentSubprocess && !params.callerScope;
     const interactive = personal && process.stdin.isTTY;
     const privileged = ownerOps.has(op) || (op === 'chain_call' && params.rpcUrl);
+    const wantPropOwner =
+      op === 'wallet_proposals' && (useDirect || interactive) && (cmd === 'wallet' || ['do', 'intent'].includes(cmd));
     const attachOwner =
-      personal && (privileged || (interactive && privateWrite(op, params)) || (sharedOps.has(op) && ownerToken));
+      personal &&
+      (privileged ||
+        (interactive && privateWrite(op, params)) ||
+        wantPropOwner ||
+        (op === 'wallet_propose_privacy' && useDirect) ||
+        (sharedOps.has(op) && ownerToken));
     if (attachOwner && !ownerToken) {
       if (!process.stdin.isTTY && !useDirect) throw new AuthError('owner unlock required. use the interactive octra workspace');
       const promptLabel = op === 'wallet_reject' ? 'workspace password to dismiss request #' + params.id + ': ' : undefined;
@@ -78,7 +105,7 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
     }
     const request = { ...params, session_id: activeSock?.session_id };
     if (isAgentSubprocess) request.callerScope = 'cloud';
-    const send = () => sessionApi.sessionCall(op, request, undefined, undefined, onProgress);
+    const send = () => sessionApi.sessionCall(op, request, undefined, timeoutMs, onProgress);
     if (attachOwner) request.owner_token = ownerToken;
     try {
       return await send();
@@ -96,8 +123,17 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
     return p;
   };
   const reviewQueued = async (id, { created = false } = {}) => {
+    const item = await queued(id);
+    if (item.kind === 'tx' && item.prepared?.simulation_ok === false) {
+      const reason = item.prepared?.simulation_output || 'simulation failed';
+      if (created)
+        await session('wallet_reject', { id, reason: 'simulation failed' }).catch(err =>
+          process.emitWarning('reject cleanup: ' + errorMessage(err))
+        );
+      invalid(`cannot approve request #${id}: transaction check failed (${reason})`);
+    }
     try {
-      if (!opts.yes) await cli.review(await queued(id));
+      if (!opts.yes) await cli.review(item);
     } catch (err) {
       if (created)
         await session('wallet_reject', { id, reason: 'cancelled in CLI' }).catch(cause => {
@@ -105,11 +141,15 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
         });
       throw err;
     }
-    return session('wallet_approve', { id });
+    return session('wallet_approve', { id }, undefined, item.kind === 'privacy' ? 300000 : 180000);
   };
   const propose = async (op, params) => {
     if (isAgentSubprocess && !opts.propose)
       throw new AuthError('agents cannot approve proposals. pass --propose to queue for owner review');
+    if (!opts.propose && !isAgentSubprocess && !ownerToken) {
+      if (!process.stdin.isTTY && !useDirect) throw new AuthError('owner unlock required. use the interactive octra workspace');
+      ownerToken = sessionApi.ownerSessionToken(await unlockDirect(), activeSock);
+    }
     const pending = await session(op, { agent: cli.caller(), ...params });
     if (opts.propose) return pending;
     const { proposal } = await reviewQueued(pending.proposal_id, { created: true });
@@ -120,9 +160,17 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
     : async (op, p, fn) => directCall(await unlockDirect(), op, p, fn);
   const sessionWorkspace = (scope = '') => {
     const call = (op, params) => session(op, scope ? { ...params, callerScope: scope } : params);
-    const { network } = cli.resolveTarget(clientOpts);
-    const { circle_id: circleId, rpc_url: rpcUrl, handle, address } = activeSock;
-    const target = { circleId, rpcUrl, network, handle, signer: { address } };
+    const network = activeSock.network || cli.resolveWorkspace(clientOpts).network;
+    const { workspace_mode = 'circle', workspace_id, circle_id: circleId, rpc_url: rpcUrl, handle, address } = activeSock;
+    const target = {
+      workspaceMode: workspace_mode,
+      workspaceId: workspace_id || circleId,
+      circleId,
+      rpcUrl,
+      network,
+      handle,
+      signer: { address }
+    };
     const operation = name => params => call(name, params);
     const getContext = slot => call('ctx_get', { slot });
     const notes = { getContext, listContexts: operation('ctx_list'), putContext: operation('ctx_put') };
@@ -140,7 +188,7 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
           ...(custom.allow_insecure && { allow_insecure: true }),
           ...(custom.context_window && { context_window: custom.context_window })
         }
-      : parseLocalModelConfig(sessionApi.loadLocalConfig().local_model);
+      : parseLocalModelConfig(loadSettings().local_model);
     if (!config) invalid('no local model configured (run "octra local set --model <name>" or "octra local detect")');
     const useSession = activeSock && !config.token_secret;
     const client = useSession ? sessionWorkspace(custom ? 'cloud' : '') : fallback || (await unlockDirect());
@@ -152,53 +200,16 @@ export async function connectWorkspace({ cmd, opts, pos, isAgentSubprocess, clie
   const hasOwner = () => Boolean(ownerToken);
   return { activeSock, session, unlockDirect, sessionWorkspace, endpointTurn, reviewQueued, propose, callOp, hasOwner };
 }
-export async function lockLegacy(sock, getToken = null) {
-  const result = await sessionApi.lockLegacySession(sock, 3000, getToken);
-  if (result === false || result?.ok === false || result?.locked === false || result?.error)
-    throw new ProtocolError(errorMessage(result?.error || result?.message || 'not locked'));
-  return result;
-}
-export async function lockSession(sock, getToken, timeout = 5000) {
-  let existing;
-  try {
-    existing = await sessionApi.pingSession(sock);
-  } catch (err) {
-    if (!(err instanceof ProtocolError)) throw err;
-    return { result: await lockLegacy(sock, getToken) };
-  }
-  if (!existing) return { result: { ok: true, locked: true, note: 'already locked' }, idle: true };
-  const auth = { owner_token: await getToken(existing), session_id: existing.session_id };
-  return { existing, result: await sessionApi.sessionCall('lock', auth, sock, timeout) };
-}
-export async function spawnUnlockDaemon(client, ttlSec = 1800, sock = '', ownerToken = '') {
-  sessionApi.ensureStateDir();
-  sock ||= sessionApi.activeSocketPath();
-  const { existing, idle } = await lockSession(sock, p => sessionApi.ownerSessionToken(client, p), 3000);
-  if (!idle) await delay(150);
-  const daemonEnv = childEnvironment();
-  if (process.env.ETHERSCAN_API_KEY) daemonEnv.ETHERSCAN_API_KEY = process.env.ETHERSCAN_API_KEY;
-  const options = { detached: true, env: daemonEnv, stdio: ['pipe', 'ignore', 'ignore'] };
-  const [child, session] = [spawn(process.execPath, [cli.cliPath, '_daemon'], options), client.exportSessionState()];
-  const payload = { sockPath: sock, ttlSec: Number(ttlSec || 1800), ownerToken: String(ownerToken || ''), session };
-  child.stdin.end(JSON.stringify(payload));
-  child.unref();
-  for (let i = 0; i < 30; i++) {
-    await delay(100);
-    let p = null;
-    try {
-      p = await sessionApi.pingSession(sock);
-    } catch (err) {
-      if (!(err instanceof ProtocolError)) throw err;
-    }
-    if (p?.session_protocol === 3 && p.session_id !== existing?.session_id && matchesWorkspace(p, client)) return p;
-  }
-  throw new ProtocolError('failed to start local unlock session daemon');
-}
+export const { lockLegacy, lockSession } = sessionApi;
+export const spawnUnlockDaemon = (client, ttlSec = 1800, sock = '', ownerToken = '') =>
+  sessionApi.spawnSessionDaemon(client, { cliPath: cli.cliPath, ttlSec, sock, ownerToken });
 export async function walletNew({ opts }) {
   const w = generateWallet();
   return !opts.out ? w : { ok: true, address: w.address, path: writeExclusive(opts.out, JSON.stringify(w, null, 2) + '\n') };
 }
 export async function sendPrepared(client, prepared, yes) {
+  if (prepared?.prepared?.simulation_ok === false)
+    invalid('transaction check failed (' + (prepared.prepared.simulation_output || 'simulation failed') + ')');
   if (!yes) await cli.review({ kind: 'tx', ...prepared });
   return client.executePreparedWalletTx(prepared.wallet, prepared.prepared);
 }
@@ -258,11 +269,11 @@ export async function chain({ pos, opts, callOp }) {
   }
   invalid(`unknown chain subcommand: ${sub}`);
 }
-export async function intent({ opts, pos, activeSock, unlockDirect, reviewQueued, session }) {
+export async function intent({ opts, pos, activeSock, unlockDirect, reviewQueued, session, isAgentSubprocess, callOp }) {
   const text = typeof opts.intent === 'string' && opts.intent ? opts.intent : pos.slice(1).join(' ').trim();
   if (!text) invalid('usage: octra do <intent>');
   const [agent, parsed] = [opts.agent || cli.caller(), tryParseIntent(text)];
-  const spends = ['send', 'sign', 'circle_call', 'approve_proposal'].includes(parsed?.action);
+  const spends = ['send', 'sign', 'circle_call', 'privacy', 'approve_proposal'].includes(parsed?.action);
   if (spends && !opts.propose && !opts.yes) cli.requireInteractive();
   if (parsed?.action === 'approve_proposal' || parsed?.action === 'reject_proposal') {
     if (!activeSock || opts.propose) invalid('open approvals in an unlocked workspace to review requests');
@@ -273,6 +284,18 @@ export async function intent({ opts, pos, activeSock, unlockDirect, reviewQueued
     return { ok: true, intent: parsed, proposal };
   }
   if (activeSock) {
+    if (!isAgentSubprocess && !opts.propose && parsed?.action === 'privacy') {
+      const { op, amount, to, output_id, from_epoch, refresh } = parsed;
+      const req = {
+        op,
+        ...(amount && { amount }),
+        ...(to && { to }),
+        ...(output_id && { output_id }),
+        ...(from_epoch && { from_epoch }),
+        ...(refresh && { refresh: true })
+      };
+      return { ok: true, intent: parsed, result: await runOwnerPrivacyExec({ req, opts, callOp, session }) };
+    }
     const res = await session('intent_run', { intent: text, agent });
     if (opts.propose || !res.requires_approval) return res;
     const { proposal } = await reviewQueued(res.result.proposal_id, { created: true });
@@ -281,10 +304,18 @@ export async function intent({ opts, pos, activeSock, unlockDirect, reviewQueued
   if (opts.propose) invalid('session daemon is locked (run "octra unlock" first to queue proposals)', AuthError);
   const client = await unlockDirect();
   const res = await executeIntent(client, text, { agent });
-  if (!res.requires_approval || !(res.prepared || res.prepared_sign)) return res;
-  const result = res.prepared
-    ? await sendPrepared(client, res.prepared, opts.yes)
-    : await signMessage(client, res.prepared_sign, opts.yes);
+  if (!res.requires_approval || !(res.prepared || res.prepared_sign || res.prepared_privacy)) return res;
+  let result;
+  if (res.prepared) result = await sendPrepared(client, res.prepared, opts.yes);
+  else if (res.prepared_privacy) {
+    if (!opts.yes) await cli.review({ kind: 'privacy', ...res.prepared_privacy });
+    const run = spin => client.executePrivacyAction(res.prepared_privacy.prepared, { onStatus: m => m && spin?.update(m) });
+    try {
+      result = await privacySpin(opts, 'running PVAC ' + res.prepared_privacy.prepared.op, run);
+    } finally {
+      await shutdownPvacWorkers();
+    }
+  } else result = await signMessage(client, res.prepared_sign, opts.yes);
   return { ok: true, intent: res.intent, result };
 }
 export const balance = ({ callOp }) => callOp('balance', {}, c => c.signer.balance());
@@ -314,27 +345,14 @@ export async function receive({ pos, callOp, opts, activeSock }) {
     }
   }
   const st = await callOp('status');
-  const liveRpc = activeSock?.rpc_url || st.rpc_url || '';
-  const { network, net } = cli.resolveTarget(liveRpc ? { ...opts, rpc: liveRpc } : opts);
-  const { address, balance, circle_id } = st;
+  const liveRpc = st.rpc_url || activeSock?.rpc_url || '';
+  const liveNet = st.network || activeSock?.network || '';
+  const { network, net } = liveNet
+    ? { network: liveNet, net: resolveNetwork({ network: liveNet, rpcUrl: liveRpc }) }
+    : cli.resolveWorkspace(liveRpc ? { ...opts, rpc: liveRpc } : opts);
+  const { address, balance, circle_id, workspace_mode, workspace_id } = st;
   const explorer = `${net.explorer_url}/address.html?addr=${address}`;
   const links = network === 'mainnet' ? { docs: NETWORKS.mainnet.docs } : { rpc_url: net.rpc_url };
-  return { network, address, balance, circle_id, explorer, ...links };
-}
-export async function privateBalance({ cmd, callOp, opts }) {
-  if (cmd === 'claim') {
-    const [fromEpoch, limit] = [Number(opts['from-epoch'] || 0), Number(opts.limit || 100)];
-    const scan = ({ fromEpoch: fe, beforeId, limit: lim }) =>
-      callOp('stealth_scan', { from_epoch: fe, before_id: beforeId, limit: lim }, c =>
-        c.scanStealthOutputs({ fromEpoch: fe, beforeId, limit: lim })
-      );
-    const res = await scanAllStealthOutputs(scan, { fromEpoch, limit });
-    const tail = res.has_more ? ' (scan incomplete, more outputs remain)' : '';
-    const empty = res.has_more
-      ? 'scan incomplete, more outputs remain (pass --from-epoch or re-run)'
-      : 'no unclaimed stealth outputs found';
-    return { ...res, note: res.claimable.length ? pvacRequirementMessage('claim') + tail : empty };
-  }
-  const [enc, st] = [await callOp('encrypted_balance'), await callOp('status')];
-  return { op: cmd, address: st.address, public_balance: st.balance, ...enc, note: pvacRequirementMessage(cmd) };
+  const ids = workspace_mode === 'local' ? { workspace_mode, workspace_id, circle_id: null } : { circle_id };
+  return { network, address, balance, ...ids, explorer, ...links };
 }

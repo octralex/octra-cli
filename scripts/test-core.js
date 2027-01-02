@@ -600,7 +600,9 @@ test('agent briefing builder & subscription inspector work for claude, codex, ki
   assert.match(b, /cloud_circle_propose_compute/);
   assert.match(b, /Recent Workspace Chat/);
   assert.match(b, /check handoff #3/);
-  assert.match(b, /https:\/\/devnet\.octrascan\.io\/tx\.html\?hash=/);
+  assert.match(b, /https:\/\/octrascan\.io\/tx\.html\?hash=/);
+  const bDev = buildCloudBriefing({ circleId: generateWallet().address, agentId: 'codex', networkId: 'devnet' });
+  assert.match(bDev, /https:\/\/devnet\.octrascan\.io\/tx\.html\?hash=/);
 
   const pbMain = buildAgentsPlaybook({ cloudName: 'prod', networkId: 'mainnet', circleId: generateWallet().address });
   assert.match(pbMain, /https:\/\/octrascan\.io\/tx\.html\?hash=/);
@@ -1541,6 +1543,7 @@ test('v0.5.0 models, custom agents, routines, pure-JS stealth scan, and ownerTok
     ed25519SeedToX25519Private,
     fetchOctraEncryptedBalance,
     scanOctraStealthOutputs,
+    stealthSharedSecret,
     x25519SharedSecret
   } = await import('../lib/octra-privacy.js');
 
@@ -1627,7 +1630,7 @@ test('v0.5.0 models, custom agents, routines, pure-JS stealth scan, and ownerTok
     const rxPubRaw = rxPubKeyObj.export({ format: 'der', type: 'spki' }).subarray(-32);
     const eph = nodeCrypto.generateKeyPairSync('x25519');
     const ephPubRaw = eph.publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
-    const shared = nodeCrypto.diffieHellman({
+    const rawShared = nodeCrypto.diffieHellman({
       privateKey: eph.privateKey,
       publicKey: nodeCrypto.createPublicKey({
         key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), rxPubRaw]),
@@ -1635,7 +1638,9 @@ test('v0.5.0 models, custom agents, routines, pure-JS stealth scan, and ownerTok
         type: 'spki'
       })
     });
-    assert.deepEqual(x25519SharedSecret(rxPriv, ephPubRaw), shared);
+    assert.deepEqual(x25519SharedSecret(rxPriv, ephPubRaw), rawShared);
+    const shared = nodeCrypto.createHash('sha256').update(rawShared).digest();
+    assert.deepEqual(stealthSharedSecret(rxPriv, ephPubRaw), shared);
     const tag = computeStealthTag(shared);
     const nonce = nodeCrypto.randomBytes(12);
     const pt = Buffer.alloc(40, 0);

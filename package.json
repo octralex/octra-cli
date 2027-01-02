@@ -1,6 +1,6 @@
 {
   "name": "octra-cli",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "description": "zero-dependency octra cli, js sdk, built-in wallet & intent engine, and encrypted onchain agent workspace (circles, handoffs, secrets vault, and eth/solana wallets across claude code, codex, kimi, and antigravity).",
   "type": "module",
   "license": "MIT",
@@ -37,6 +37,7 @@
     "index.js",
     "cli/",
     "dist/agent-cloud.wasm",
+    "dist/pvac.wasm",
     "lib/",
     "skills/"
   ],
@@ -62,7 +63,7 @@
     "lint:arch": "node scripts/lint-arch.js",
     "format": "prettier --write index.js lib cli scripts package.json eslint.config.js",
     "check": "npm run lint && npm run lint:arch",
-    "test": "node --test scripts/test-*.js",
+    "test": "node --test --test-concurrency=4 scripts/test-*.js",
     "build:wasm": "./program/build.sh"
   },
   "devDependencies": {

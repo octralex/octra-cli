@@ -1,5 +1,6 @@
 import { dispatchSub, cliPath, parseList, computeOptions, confirm } from './parse.js';
-import { runSessionDaemonFromStdin, activeSocketPath, loadLocalConfig } from '../lib/session.js';
+import { runSessionDaemonFromStdin, activeSocketPath } from '../lib/session.js';
+import { loadSettings } from '../lib/settings.js';
 import { startMcpServer } from '../lib/mcp.js';
 import * as localApi from '../lib/local-model.js';
 import * as customApi from '../lib/custom-agents.js';
@@ -23,8 +24,18 @@ function launchOptions(agent, opts, activeSock, client) {
     ? normalizeFolderGrant({ path: opts.dir, mode: opts['dir-mode'] || 'read', turns: 1, agent })
     : null;
   const sessionSock = activeSock ? activeSocketPath() : null;
+  const expectedSession = activeSock
+    ? {
+        session_id: activeSock.session_id || '',
+        workspace_mode: activeSock.workspace_mode || (activeSock.circle_id ? 'circle' : 'local'),
+        workspace_id: activeSock.workspace_id || activeSock.circle_id || '',
+        circle_id: activeSock.circle_id || null,
+        address: activeSock.address || '',
+        rpc_url: activeSock.rpc_url || ''
+      }
+    : null;
   const access = { folderGrant, allowUnrestricted: !!opts['allow-local-tools'] };
-  return { client: activeSock ? null : client, sessionSock, cloudCliPath: cliPath, ...access };
+  return { client: activeSock ? null : client, sessionSock, expectedSession, cloudCliPath: cliPath, ...access };
 }
 export async function subscriptions({ cmd, pos, opts }) {
   const name = pos[1];
@@ -104,9 +115,9 @@ export async function run({ unlockDirect, pos, endpointTurn, opts, activeSock })
 export async function model({ pos, opts }) {
   const [sub, customList] = [pos[1] || 'show', customApi.loadCustomAgents()];
   if (sub === 'show' || sub === 'get') {
-    const cfg = loadLocalConfig();
-    const model = parseComputeModelConfig(cfg.compute_model);
-    const local = localApi.parseLocalModelConfig(cfg.local_model)?.model || null;
+    const settings = loadSettings();
+    const model = parseComputeModelConfig(settings.compute_model);
+    const local = localApi.parseLocalModelConfig(settings.local_model)?.model || null;
     const builtIn = Object.fromEntries(providers.AGENT_IDS.map(id => [id, getAgentModel(id)]));
     const extra = Object.fromEntries(customList.map(({ id }) => [id, getAgentModel(id, { customAgents: customList })]));
     const onchain = model ? (model.label || model.circle_id) + ' (devnet preview)' : 'coming soon';
@@ -143,7 +154,7 @@ export async function local({ pos, opts }) {
     return { detected: runtimes.length, runtimes };
   };
   const show = () => {
-    const local_model = localApi.parseLocalModelConfig(loadLocalConfig().local_model);
+    const local_model = localApi.parseLocalModelConfig(loadSettings().local_model);
     return { configured: !!local_model, local_model };
   };
   const clear = () => (storeModel('local_model', null), { ok: true, cleared: true });
@@ -176,16 +187,17 @@ export async function cron({ pos, activeSock, unlockDirect, sessionWorkspace, op
   };
   const sub = pos[1] || 'ls';
   const client = activeSock ? sessionWorkspace() : await unlockDirect();
+  const wsId = client.workspaceId || client.circleId || '';
   const [{ routines, rev }, localCron] = [await routinesApi.loadRoutines(client), readLocalCronState()];
   const save = next => routinesApi.saveRoutines(client, next, rev, opts.handle || client.handle || 'owner');
   if (sub === 'ls' || sub === 'list') {
     const merged = routines.map(r => {
-      const loc = localCron[client.circleId + ':' + r.id];
+      const loc = localCron[wsId + ':' + r.id];
       return loc?.last_run && (!r.last_run || loc.last_run > r.last_run)
         ? { ...r, last_run: loc.last_run, last_status: loc.last_status }
         : r;
     });
-    const runner_status = routinesApi.checkLocalRunnerStatus(merged);
+    const runner_status = routinesApi.checkLocalRunnerStatus(merged, { workspaceId: wsId });
     const templates = routinesApi.ROUTINE_TEMPLATES.map(({ id, name, schedule }) => ({ id, name, schedule }));
     return { count: merged.length, runner_status, routines: merged, templates };
   }
@@ -203,20 +215,22 @@ export async function cron({ pos, activeSock, unlockDirect, sessionWorkspace, op
     return { ok: true, removed: id, tx_hash: (await save(next)).tx_hash };
   }
   if (sub === 'install') {
-    const previewLines = routines.filter(r => r.enabled).map(r => routinesApi.formatCrontabLine(r, { cliPath }));
+    const previewLines = routines
+      .filter(r => r.enabled)
+      .map(r => routinesApi.formatCrontabLine(r, { cliPath, workspaceId: wsId }));
     if (!opts.yes) {
       if (!process.stdin.isTTY) invalid('non-interactive crontab install requires an explicit --yes', AuthError);
-      const body = previewLines.length ? previewLines : ['this removes all existing octra routine entries.'];
+      const body = previewLines.length ? previewLines : ['this removes all existing octra routine entries for this workspace.'];
       await confirm({ title: 'review scheduled routines', action: 'install crontab', body });
     }
-    return { ok: true, ...routinesApi.installLocalCrontab(routines, { cliPath }) };
+    return { ok: true, ...routinesApi.installLocalCrontab(routines, { cliPath, workspaceId: wsId }) };
   }
   const id = pos[2];
   const job = id ? routines.find(r => r.id === id) : routines[0];
   if (!['export', 'guide', 'run'].includes(sub)) invalid('usage: octra cron <ls|add|run|rm|install|export>');
   if (!job) invalid(id ? `routine "${id}" not found` : 'no routines configured yet');
   if (sub !== 'run') {
-    const guide = routinesApi.buildCloudRoutineGuide(job, { circleId: client.circleId, network: client.network });
+    const guide = routinesApi.buildCloudRoutineGuide(job, { circleId: wsId, network: client.network });
     return opts.json ? { routine: job, guide } : console.log(guide);
   }
   if (!job.enabled) return { ok: true, routine: job.id, skipped: 'paused' };
@@ -234,7 +248,7 @@ export async function cron({ pos, activeSock, unlockDirect, sessionWorkspace, op
       const [status, agent] = [res && !res.code ? 'ok' : 'error', client.handle || 'owner'];
       if (!activeSock) await routinesApi.recordRoutineResult(client, job, status, agent);
       else if (hasOwner()) await session('cron_record_run', { job, status, agent });
-      else saveLocalCronRun(client.circleId, job.id, status);
+      else saveLocalCronRun(wsId, job.id, status);
     } catch (err) {
       warning = 'run status was not saved. ' + errorMessage(err);
       if (!opts.json || !res) console.error(warning);

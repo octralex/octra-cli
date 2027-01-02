@@ -18,6 +18,10 @@ import { buildOctraDocsReference, OCTRA_BRIDGE_CONTRACTS, OCTRA_DOCS_URLS } from
 import { syncOctraDocs, getDocsCacheStatus, listCachedDocs, queryDocsCache } from '../lib/docs-sync.js';
 import * as work from './cmd-work.js';
 import * as agents from './cmd-agents.js';
+import * as settingsCmd from './cmd-settings.js';
+import { getEffectiveSettings, withStateLockSync } from '../lib/settings.js';
+import { assertRegistryCapacity, updateRegistryRollover } from '../lib/workspace-registry.js';
+import { isLocalWorkspaceId, validateWorkspaceName } from '../lib/local-store-format.js';
 import { outputFor } from '../lib/cli-output.js';
 import { clean } from '../lib/terminal.js';
 import { markdownCommand } from './cmd-records.js';
@@ -26,7 +30,10 @@ async function lock({ opts }) {
   const [sock, legacy] = [sessionApi.activeSocketPath(), sessionApi.legacySocketPath()];
   const token = async p => {
     if (process.env.OCTRA_OWNER_TOKEN) return process.env.OCTRA_OWNER_TOKEN;
-    const target = { ...opts, circle: opts.circle || p.circle_id, rpc: opts.rpc || p.rpc_url };
+    const isLocal = p.workspace_mode === 'local' || isLocalWorkspaceId(p.workspace_id);
+    const target = isLocal
+      ? { ...opts, workspace: opts.workspace || p.workspace_id, rpc: opts.rpc || p.rpc_url }
+      : { ...opts, circle: opts.circle || p.circle_id, rpc: opts.rpc || p.rpc_url };
     return sessionApi.ownerSessionToken(await cli.getUnlockedClient(target), p);
   };
   const legacyFailure = legacy && legacy !== sock && (await connection.lockLegacy(legacy, token).then(() => null, errorMessage));
@@ -34,8 +41,23 @@ async function lock({ opts }) {
   if (legacyFailure) throw new ProtocolError('legacy session lock failed: ' + legacyFailure);
   return result;
 }
-const unlock = async ({ opts }) =>
-  connection.spawnUnlockDaemon(await cli.getUnlockedClient(opts), Number(opts.ttl || 1800), sessionApi.activeSocketPath());
+function syncRolloverPointer(prevIds, nextCircle, privacyClass = 'public') {
+  const prevSet = new Set((Array.isArray(prevIds) ? prevIds : [prevIds]).filter(Boolean));
+  updateRegistryRollover([...prevSet], nextCircle, privacyClass);
+  const cfg = sessionApi.loadLocalConfig();
+  const isEmpty = !cfg.workspace_id && !cfg.circle_id;
+  if (isEmpty || (cfg.workspace_mode !== 'local' && prevSet.has(cfg.circle_id) && cfg.circle_id !== nextCircle)) {
+    const next = { workspace_mode: 'circle', workspace_id: nextCircle, circle_id: nextCircle };
+    sessionApi.saveLocalConfig({ ...cfg, ...next, privacy_class: privacyClass || cfg.privacy_class || 'public' });
+  }
+}
+const unlock = async ({ opts }) => {
+  const client = await cli.getUnlockedClient(opts);
+  if (client.workspaceMode !== 'local' && Array.isArray(client.shardChain) && client.shardChain.length > 1)
+    syncRolloverPointer(client.shardChain, client.circleId, client.privacyClass || 'public');
+  const ttl = getEffectiveSettings({ cli: { ttl: opts.ttl } }).session_ttl_sec;
+  return connection.spawnUnlockDaemon(client, ttl, sessionApi.activeSocketPath());
+};
 async function status({ callOp, activeSock }) {
   const snapshot = await callOp('status');
   return { ...snapshot, session_daemon: Boolean(activeSock), subscriptions: await inspectAllAgentsAsync() };
@@ -60,7 +82,7 @@ async function security({ opts }) {
   const [title, body] = ['security and recovery', steps.map((line, i) => i + 1 + '. ' + line)];
   if (cli.prompts) return portalSelect({ version, title, reader: true, body });
   const text = ['octra ' + version + ' / ' + title, '', ...body].join('\n');
-  console.log(opts.json ? JSON.stringify({ version, session_protocol: 3, steps }, null, 2) : text);
+  console.log(opts.json ? JSON.stringify({ version, session_protocol: sessionApi.SESSION_PROTOCOL, steps }, null, 2) : text);
 }
 async function keys({ opts, cmd, pos, unlockDirect, activeSock }) {
   const client = await unlockDirect();
@@ -78,9 +100,10 @@ async function keys({ opts, cmd, pos, unlockDirect, activeSock }) {
   }
   if (newPassword && newPassword.length < 12) helpers.invalid('use at least 12 characters');
   if (newPassword) sessionApi.assertWritableStateDir();
+  const isLocal = client.workspaceMode === 'local';
   let vaultUpdated = false;
   const saveVault = v2 => {
-    if (v2) vaultUpdated = sessionApi.updateWorkspaceVault(client.circleId, v2, client.shardChain) || vaultUpdated;
+    if (!isLocal && v2) vaultUpdated = sessionApi.updateWorkspaceVault(client.circleId, v2, client.shardChain) || vaultUpdated;
   };
   const onPasswordCommitted = ({ vault_v2 }) => saveVault(vault_v2);
   let res;
@@ -94,20 +117,33 @@ async function keys({ opts, cmd, pos, unlockDirect, activeSock }) {
     throw err;
   }
   saveVault(res?.vault_v2);
-  if (cmd === 'rotate-key') {
-    const liveSock =
-      activeSock || (await sessionApi.pingSession().catch(err => (cli.warn('session check failed: ' + errorMessage(err)), null)));
-    if (liveSock && helpers.matchesWorkspace(liveSock, client)) {
-      try {
-        const owner_token = process.env.OCTRA_OWNER_TOKEN || sessionApi.ownerSessionToken(client, liveSock);
-        await helpers.syncRotatedKeyToSession(client, liveSock.session_id, owner_token, res.key_epoch);
-      } catch (err) {
-        res.session_sync_warning = 'local session sync failed (run octra lock and unlock): ' + errorMessage(err);
-      }
+  const liveSock =
+    activeSock || (await sessionApi.pingSession().catch(err => (cli.warn('session check failed: ' + errorMessage(err)), null)));
+  const sameLocal =
+    isLocal &&
+    liveSock?.workspace_mode === 'local' &&
+    liveSock.workspace_id === client.workspaceId &&
+    liveSock.address === client.signer.address;
+  if (liveSock && (sameLocal || helpers.matchesWorkspace(liveSock, client))) {
+    const op = isLocal && (cmd === 'passwd' || Boolean(newPassword)) ? 'lock' : cmd === 'rotate-key' ? 'sync' : '';
+    try {
+      const tokenClient = sameLocal ? { ...client, rpcUrl: liveSock.rpc_url || '' } : client;
+      const owner_token = process.env.OCTRA_OWNER_TOKEN || sessionApi.ownerSessionToken(tokenClient, liveSock);
+      if (op === 'lock') {
+        await sessionApi.sessionCall('lock', { session_id: liveSock.session_id, owner_token });
+        if (!(await sessionApi.waitSessionStopped())) throw new ProtocolError('daemon did not stop within timeout');
+        res.session_locked = true;
+      } else if (op === 'sync')
+        await helpers.syncRotatedKeyToSession(tokenClient, liveSock.session_id, owner_token, res.key_epoch);
+    } catch (err) {
+      if (op === 'lock') {
+        res.session_lock_warning = 'running local daemon could not be locked (run octra lock): ' + errorMessage(err);
+        cli.warn(res.session_lock_warning);
+      } else res.session_sync_warning = 'local session sync failed (run octra lock and unlock): ' + errorMessage(err);
     }
   }
   const { vault_v2: _hiddenVault, ...safeRes } = res || {};
-  return { ...safeRes, ...(newPassword && { vault_updated: vaultUpdated }) };
+  return { ...safeRes, ...(newPassword && !isLocal && { vault_updated: vaultUpdated }) };
 }
 async function confirmChange(opts, { network, circleId }, action, extra) {
   if (opts.yes) return;
@@ -134,9 +170,7 @@ async function rollover({ opts }) {
   const wasmBytes = readWasmBytes(opts.wasm || helpers.DEFAULT_WASM);
   await confirmChange(opts, client, 'deploy and switch to a new public circle', { owner: client.signer.address });
   const res = await client.rollover(wasmBytes, client.password);
-  const cfg = sessionApi.loadLocalConfig();
-  if (!cfg.circle_id || cfg.circle_id === res.prev_circle)
-    sessionApi.saveLocalConfig({ ...cfg, circle_id: res.next_circle, privacy_class: 'public' });
+  syncRolloverPointer([res.prev_circle, ...(client.shardChain || [])], res.next_circle, 'public');
   return res;
 }
 async function readOnly({ pos, opts }) {
@@ -145,10 +179,19 @@ async function readOnly({ pos, opts }) {
     helpers.invalid('usage: octra set-read-only on|off [--circle <oct...>]');
   return (await cli.getUnlockedClient(opts)).setReadOnly(mode === 'on' || mode === 'true' || mode === '1');
 }
+async function assertJoinSession(client, circleId, action) {
+  const live = await sessionApi.assertNoConflictingSession(circleId, { action });
+  if (live && client && !helpers.matchesWorkspace(live, client))
+    throw new AuthError(`another workspace session is unlocked. run "octra lock" before ${action}`);
+}
 async function deploy({ opts }) {
   const wallet = cli.loadWalletOpt(opts);
   if (!wallet) helpers.invalid('--wallet <file.json> required to deploy (or run "octra init" for guided setup)');
+  const cloudName = validateWorkspaceName(opts.name || 'octra workspace');
   sessionApi.assertWritableStateDir();
+  withStateLockSync(() => {});
+  assertRegistryCapacity();
+  await sessionApi.assertNoConflictingSession('', { action: 'deploying a new workspace' });
   const { network, rpcUrl, net } = cli.resolveTarget(opts);
   const privacyClass = resolvePrivacyForNetwork(opts.privacy || '', network, { explicit: Boolean(opts.privacy) });
   await verifyRpcNetwork(new Rpc(rpcUrl), net);
@@ -156,20 +199,32 @@ async function deploy({ opts }) {
   const password = await cli.resolvePassword(opts, 'set new workspace password (12+ chars): ');
   if (!preset && process.stdin.isTTY && (await cli.commandSecret('confirm workspace password: ')) !== password)
     helpers.invalid('passwords do not match');
-  const [cloudName, wasmBytes] = [opts.name || 'octra workspace', readWasmBytes(opts.wasm || helpers.DEFAULT_WASM)];
+  const wasmBytes = readWasmBytes(opts.wasm || helpers.DEFAULT_WASM);
   const account = { rpcUrl, network, wallet, wasmBytes, password, privacyClass };
   const description = opts.desc || helpers.workspaceDescription;
   const labels = { name: cloudName, description, handle: opts.handle || 'owner', ownerLabel: opts.label || 'owner' };
   const deployed = await AgentCloudClient.deployNew({ ...account, ...labels, ...cli.vaultOptions(opts) });
   const { circle_id, owner, handle, txs } = deployed;
-  const fields = helpers.saveDeployment(net, deployed, { cloudName, handle, owner }, true);
+  let fields;
+  try {
+    fields = helpers.saveDeployment(net, deployed, { cloudName, handle, owner }, true);
+  } catch (err) {
+    const msg = `deployed circle ${circle_id}, but failed to save local config: ${errorMessage(err)}`;
+    throw Object.assign(new Error(msg, { cause: err }), { code: err?.code, circle_id });
+  }
   await seedStarterContexts(deployed.client, { ...fields, cloudName, networkId: network, rpcUrl });
   const rec = opts['recovery-out'] ? helpers.saveRecovery(opts['recovery-out'], recoveryApi.buildRecoveryRecord(fields)) : '';
-  if (opts.unlock) await connection.spawnUnlockDaemon(deployed.client, Number(opts.ttl || 1800));
-  const result = { ok: true, network, circle_id, privacy_class: fields.privacyClass, rpc_url: rpcUrl, owner, handle, txs };
-  return { ...result, recovery_file: rec || undefined };
+  if (opts.unlock)
+    await connection.spawnUnlockDaemon(deployed.client, getEffectiveSettings({ cli: { ttl: opts.ttl } }).session_ttl_sec);
+  const res = { ok: true, network, circle_id, privacy_class: fields.privacyClass, rpc_url: rpcUrl, owner, handle, txs };
+  return { ...res, recovery_file: rec || undefined };
 }
 async function verifyFile(opts, recovery) {
+  if (recovery.schema === 'octra-local-recovery') {
+    const password = await cli.resolvePassword(opts);
+    const verified = await recoveryApi.verifyRecoveryRestore({ recovery, password });
+    return { net: resolveNetwork({ network: recovery.network }), recovery, verified, password };
+  }
   const net = resolveNetwork({ network: recovery.network, rpcUrl: opts.rpc || recovery.rpc_url || '' });
   if (!opts.rpc && recovery.rpc_url && net.custom_rpc && !opts.yes)
     helpers.invalid(`recovery file specifies custom RPC ${recovery.rpc_url}. review it and pass --rpc to confirm`);
@@ -185,22 +240,33 @@ async function join({ opts, pos }) {
     const [recovery, requestedNet] = [recoveryApi.readRecoveryFile(opts.recovery), cli.requestedNetwork(opts)];
     if (requestedNet && requestedNet !== recovery.network)
       helpers.invalid('recovery file is for ' + recovery.network + ', not ' + requestedNet);
-    const { net, verified } = await verifyFile(opts, recovery);
-    client = verified.client;
-    const owner = verified.status?.meta?.owner || opts.owner || verified.owner;
-    joined = { restored: true, ...helpers.saveJoin(net, { ...verified, owner }, recovery) };
+    if (recovery.schema === 'octra-local-recovery') {
+      ({ client, joined } = await settingsCmd.restoreLocalJoin(recovery, opts));
+    } else {
+      assertRegistryCapacity({ reservedForId: recovery.circle_id || '' });
+      await assertJoinSession(null, recovery.circle_id || '', 'restoring a circle');
+      const { net, verified } = await verifyFile(opts, recovery);
+      client = verified.client;
+      await assertJoinSession(client, client.circleId, 'restoring a circle');
+      const owner = verified.status?.meta?.owner || opts.owner || verified.owner;
+      joined = { restored: true, ...helpers.saveJoin(net, { ...verified, owner }, recovery) };
+    }
   } else {
     const circleId = opts.circle || pos[1];
     if (!CIRCLE_RE.test(circleId || '')) helpers.invalid('valid --circle <oct...> or --recovery <file.octra.json> required');
+    assertRegistryCapacity({ reservedForId: circleId });
+    await assertJoinSession(null, circleId, 'joining a circle');
     const { network, rpcUrl, net } = cli.resolveTarget(opts);
     await verifyRpcNetwork(new Rpc(rpcUrl), net);
     const [handle, wallet, vaultV2] = [opts.handle || '', cli.loadWalletOpt(opts), opts.vault || ''];
     const password = wallet && opts['no-password'] ? '' : await cli.resolvePassword(opts, 'workspace password: ');
     const ownerAddress = opts.owner || '';
     client = await AgentCloudClient.unlock({ rpcUrl, network, circleId, password, wallet, vaultV2, handle, ownerAddress });
+    await assertJoinSession(client, client.circleId, 'joining a circle');
     joined = helpers.saveJoin(net, { client, status: await client.getStatus() }, { handle, vault_v2: vaultV2 });
   }
-  if (!opts['no-unlock'] && opts.unlock !== false) await connection.spawnUnlockDaemon(client, Number(opts.ttl || 1800));
+  const ttl = getEffectiveSettings({ cli: { ttl: opts.ttl } }).session_ttl_sec;
+  if (!opts['no-unlock'] && opts.unlock !== false) await connection.spawnUnlockDaemon(client, ttl);
   return { ok: true, ...joined };
 }
 async function recovery({ pos, opts }) {
@@ -209,12 +275,25 @@ async function recovery({ pos, opts }) {
     const filePath = pos[2] || opts.file || opts.recovery || '';
     if (!filePath) helpers.invalid('usage: octra recovery verify <file.octra.json>');
     const { verified } = await verifyFile(opts, recoveryApi.readRecoveryFile(filePath));
-    const { network, circle_id, owner, handle, privacy_class, key_epoch } = verified;
-    return { ok: true, verified: true, network, circle_id, owner, handle, privacy_class, key_epoch };
+    try {
+      if (verified.workspace_mode === 'local') return { ok: true, verified: true, ...verified };
+      const { network, circle_id, owner, handle, privacy_class, key_epoch } = verified;
+      return { ok: true, verified: true, network, circle_id, owner, handle, privacy_class, key_epoch };
+    } finally {
+      verified?.client?.wipeKeys?.();
+    }
   }
   if (sub === 'export') {
-    const { cfg, network, circleId, handle } = cli.resolveTarget(opts);
-    const client = await cli.getUnlockedClient(opts);
+    const target = cli.resolveWorkspace(opts);
+    const { cfg, network, circleId, handle, workspaceMode } = target;
+    const client = await cli.getUnlockedClient(opts, undefined, target);
+    if (workspaceMode === 'local') {
+      const rec = await client.exportLocalRecovery();
+      const dest = opts.out || recoveryApi.defaultRecoveryPath(rec.network, rec.workspace_id);
+      const file = recoveryApi.writeRecoveryFile(dest, rec);
+      const meta = { workspace_mode: 'local', workspace_id: rec.workspace_id, network: rec.network, handle: rec.handle };
+      return { ok: true, file, ...meta, owner: rec.owner, contains_password: false };
+    }
     const rec = await helpers.workspaceRecovery(client, cfg, network, handle, cli.warn, circleId);
     const outPath = helpers.saveRecovery(opts.out || recoveryApi.defaultRecoveryPath(network, rec.circle_id), rec);
     const { circle_id, owner, privacy_class } = rec;
@@ -250,9 +329,12 @@ async function docs({ pos, opts }) {
   return { network: networkId, cache, bridge: OCTRA_BRIDGE_CONTRACTS, urls: OCTRA_DOCS_URLS, reference };
 }
 export async function playbook({ pos, opts, activeSock, session, callOp }) {
-  const sub = pos[1] || 'show';
-  const { cfg, network: networkId, rpcUrl, circleId, handle } = cli.resolveTarget(opts);
-  const sameCircle = cfg.circle_id === circleId;
+  const [sub, t] = [pos[1] || 'show', cli.resolveTarget(opts)];
+  const { cfg, entry, workspaceMode, workspaceId, workspaceName, network: networkId, rpcUrl, circleId, handle } = t;
+  const sameWs =
+    workspaceMode === 'local'
+      ? cfg.workspace_mode === 'local' && cfg.workspace_id === workspaceId
+      : Boolean(circleId) && cfg.circle_id === circleId;
   let privacyClass = '';
   if (CIRCLE_RE.test(circleId || '')) {
     try {
@@ -263,7 +345,8 @@ export async function playbook({ pos, opts, activeSock, session, callOp }) {
       cli.warn('circle privacy unavailable: ' + errorMessage(err));
     }
   }
-  const [owner, cloudName] = [sameCircle ? cfg.owner : '', sameCircle ? cfg.cloud_name : ''];
+  const owner = entry?.owner || (sameWs ? cfg.owner : '') || '';
+  const cloudName = workspaceName || entry?.workspace_name || (sameWs ? cfg.cloud_name : '') || '';
   const buildBody = privacyClass => buildAgentsPlaybook({ cloudName, networkId, rpcUrl, circleId, handle, owner, privacyClass });
   if (sub === 'show' || sub === 'print') {
     const body = buildBody(privacyClass);
@@ -278,7 +361,18 @@ export async function playbook({ pos, opts, activeSock, session, callOp }) {
 const { subscriptions: subs, agent, model, local, daemon: _daemon, mcp, run, cron } = agents;
 const tools = { subs, connect: subs, disconnect: subs, agent, model, local, _daemon, 'mcp-server': mcp };
 const account = { lock, unlock, deploy, join, recovery, 'wallet-new': connection.walletNew };
-const standalone = { ...tools, ...account, privacy, security, docs };
+const { config, workspace, upgradeToCircle } = settingsCmd;
+const standalone = {
+  ...tools,
+  ...account,
+  config,
+  workspace,
+  backup: upgradeToCircle,
+  'upgrade-to-circle': upgradeToCircle,
+  privacy,
+  security,
+  docs
+};
 const { wallet, chain, intent, balance, withdraw, receive, privateBalance } = connection;
 const funds = { wallet, chain, intent, do: intent, balance, withdraw, receive, fund: receive };
 const { files, handoff, secret, resetDevices, chat, clear, ctx, resume, exec, members, member } = work;
